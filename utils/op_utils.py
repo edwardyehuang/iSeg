@@ -63,14 +63,21 @@ def replace_nan_or_inf(x, nan_value=0.0):
         return replace_inf(replace_nan(x, nan_value))
 
 
+def guard_all(x, nan_value=0.0):
 
-def guard_grads (x):
+    x = replace_nan_or_inf(x, nan_value=nan_value)
+    x = guard_grads(x, nan_value=nan_value)
+
+    return x
+
+
+def guard_grads (x, nan_value=0.0):
     @tf.custom_gradient
     def guard_grads_func (x):
 
         def grad (upstream):
 
-            return replace_nan_or_inf(upstream)
+            return replace_nan_or_inf(upstream, nan_value=nan_value)
         
         return x, grad
     
