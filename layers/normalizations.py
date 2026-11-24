@@ -10,6 +10,8 @@ import tensorflow as tf
 import keras
 
 from iseg.utils.version_utils import is_keras3
+from iseg.layers.stable_sync_bn import StableSyncBatchNormalization
+
 
 if not is_keras3():
     SyncBatchNormalization = functools.partial(
@@ -28,6 +30,7 @@ from iseg.layers.groupnorm import GroupNormalization
 GLOBAL = "global"
 BATCH_NORM = "batch_norm"
 SYNC_BATCH_NORM = "sync_batch_norm"
+STABLE_SYNC_BN = "stable_sync_bn"
 GROUP_NROM = "group_norm"
 
 
@@ -87,12 +90,18 @@ def normalization(
             **kwargs
         )
 
-    elif method == SYNC_BATCH_NORM:
+    elif method in (SYNC_BATCH_NORM, STABLE_SYNC_BN):
         name = name if name is not None else BATCH_NORM
 
         print(f"Synchronized batch normalization for {name}")
 
-        return SyncBatchNormalization(
+        norm_class = (
+            StableSyncBatchNormalization
+            if method == STABLE_SYNC_BN
+            else SyncBatchNormalization
+        )
+        kwargs["synchronized"] = True
+        return norm_class(
             axis=axis,
             momentum=momentum,
             epsilon=epsilon,

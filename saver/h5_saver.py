@@ -41,7 +41,7 @@ def load_h5_weight_by_name(
     skip_mismatch=False, 
 ):
 
-    with h5py.File(path, "r") as f:
+    with h5py.File(path, "r", locking=False) as f:
         if "layer_names" not in f.attrs and "model_weights" in f:
             f = f["model_weights"]
 
