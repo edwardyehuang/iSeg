@@ -60,6 +60,8 @@ class CoreTrain(object):
 
         model = self.model_helper.model
         optimizer = self.model_helper.optimizer
+        if getattr(model, "forward_xla", False):
+            jit_compile = False
 
         return create_compiled_model(
             model=model,
