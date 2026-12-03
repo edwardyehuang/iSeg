@@ -56,6 +56,7 @@ class CoreTrain(object):
         epoch_steps=1000, 
         initial_epoch=0,
         jit_compile=None,
+        reset_optimizer=False,
     ):
 
         model = self.model_helper.model
@@ -73,6 +74,7 @@ class CoreTrain(object):
             initial_epoch=initial_epoch,
             jit_compile=jit_compile,
             optimizer=optimizer,
+            reset_optimizer=reset_optimizer,
         )
 
 
@@ -93,6 +95,7 @@ class CoreTrain(object):
         verbose=1,
         validation_freq=1,
         jit_compile=None,
+        reset_optimizer=False,
     ):
 
         if eval_batch_size is None:
@@ -107,6 +110,7 @@ class CoreTrain(object):
                 epoch_steps=epoch_steps,
                 initial_epoch=initial_epoch,
                 jit_compile=jit_compile,
+                reset_optimizer=reset_optimizer,
             )
 
         if initial_epoch == -1:

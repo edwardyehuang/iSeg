@@ -17,6 +17,30 @@ from iseg.core_model import SegFoundation
 from iseg.utils.keras_ops import capture_func
 from iseg.utils.train_utils import exclude_no_weight_decay_layers_in_optimizer
 
+def reset_optimizer_state(optimizer, trainable_variables):
+    base_optimizer = getattr(optimizer, "inner_optimizer", optimizer)
+    if hasattr(base_optimizer, "build"):
+        base_optimizer.build(trainable_variables)
+    else:
+        base_optimizer._create_all_weights(trainable_variables)
+
+    variables = base_optimizer.variables
+    if callable(variables):
+        variables = variables()
+    for variable in variables:
+        name = variable.name.lower()
+        is_learning_rate = (
+            "learning_rate" in name or name.startswith("lr:") or "/lr:" in name
+        )
+        if not is_learning_rate:
+            variable.assign(tf.zeros_like(variable))
+
+    # Recompute schedule state after resetting iterations. Fixed learning rates
+    # were deliberately left untouched above.
+    if hasattr(base_optimizer, "_compute_current_learning_rate"):
+        base_optimizer._compute_current_learning_rate()
+
+
 def create_compiled_model(
     model:SegFoundation,
     num_class, 
@@ -27,6 +51,7 @@ def create_compiled_model(
     initial_epoch=0,
     jit_compile=None,
     optimizer=None,
+    reset_optimizer=False,
 ):
 
     assert isinstance(model, SegFoundation), "Current only support SegFoundation based model"
@@ -81,6 +106,9 @@ def create_compiled_model(
         loss_weights=losses_weights,
         jit_compile=jit_compile,
     )
+
+    if reset_optimizer and optimizer is not None:
+        reset_optimizer_state(model.optimizer, model.trainable_variables)
 
     if initial_epoch != -1 and optimizer is not None:
         model.optimizer.iterations.assign(epoch_steps * initial_epoch)
