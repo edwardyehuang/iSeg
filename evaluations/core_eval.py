@@ -50,6 +50,7 @@ def evaluate(
     flip=True,
     val_image_count=0,
     pre_compute_fns=[],
+    additional_callbacks=None,
 ):
 
     if not isinstance(model, SegFoundation):
@@ -79,7 +80,10 @@ def evaluate(
         steps=val_image_count // batch_size,
         use_multiprocessing=True,
         workers=batch_size * 2,
-        callbacks=[_FinalizePanopticMetrics()],
+        callbacks=[
+            _FinalizePanopticMetrics(),
+            *(additional_callbacks or []),
+        ],
     )
 
 
