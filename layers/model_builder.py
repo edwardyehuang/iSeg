@@ -7,7 +7,7 @@ import jax
 import keras
 import iseg.static_strings as ss
 
-from iseg.layers.normalizations import normalization, SYNC_BATCH_NORM
+from iseg.layers.normalizations import normalization, BATCH_NORM
 from iseg.layers.groupnorm import GroupNormalization
 from iseg.layers.rmsnorm import RMSNormalization
 from iseg.utils.common import resize_image
@@ -169,7 +169,7 @@ class NormConvAct(keras.Model):
                 self.ln = normalization(
                     trainable=trainable,
                     epsilon=ln_epsilon,
-                    method=SYNC_BATCH_NORM,
+                    method=BATCH_NORM,
                     name=f"{self.name}_bn",
                 )
             elif norm_type == ss.LN or norm_type == ss.GN:

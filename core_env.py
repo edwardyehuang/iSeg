@@ -7,7 +7,6 @@ import os
 
 import jax
 import keras
-import tensorflow as tf
 
 
 def _append_xla_flag(flag):
@@ -44,7 +43,6 @@ def common_env_setup(
     run_eagerly=False,
     gpu_memory_growth=True,
     cuda_visible_devices=None,
-    use_mesh=False,
     use_one_device_strategy=False,
     tpu_name=None,
     random_seed=0,
@@ -54,8 +52,6 @@ def common_env_setup(
     numpy_behavior=False,
     soft_device_placement=False,
 ):
-    del use_mesh
-
     if numpy_behavior:
         raise ValueError("TensorFlow NumPy behavior is not supported by the JAX backend")
     if soft_device_placement:
@@ -72,18 +68,14 @@ def common_env_setup(
 
     if use_deterministic:
         _append_xla_flag("--xla_gpu_deterministic_ops=true")
-        tf.config.experimental.enable_op_determinism()
 
-    if num_op_parallelism_threads is not None and num_op_parallelism_threads > 0:
-        tf.config.threading.set_inter_op_parallelism_threads(
-            num_op_parallelism_threads
-        )
-        tf.config.threading.set_intra_op_parallelism_threads(
-            num_op_parallelism_threads
-        )
+    from iseg.data_process.utils import configure_tf_data_environment
 
-    if run_eagerly:
-        tf.data.experimental.enable_debug_mode()
+    configure_tf_data_environment(
+        use_deterministic=use_deterministic,
+        run_eagerly=run_eagerly,
+        num_op_parallelism_threads=num_op_parallelism_threads,
+    )
 
     keras.utils.set_random_seed(random_seed)
     os.environ["PYTHONHASHSEED"] = str(random_seed)
@@ -103,7 +95,11 @@ def common_env_setup(
     if use_one_device_strategy:
         devices = devices[:1]
 
-    distribution = keras.distribution.DataParallel(devices=devices)
+    from iseg.distribution.mesh_utils import get_data_parallel_mesh
+
+    distribution = keras.distribution.DataParallel(
+        device_mesh=get_data_parallel_mesh(devices)
+    )
     keras.distribution.set_distribution(distribution)
     print(f"JAX devices: {devices}")
 

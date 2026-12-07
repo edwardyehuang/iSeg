@@ -19,7 +19,6 @@ from typing import Any, List, Mapping, Optional, Tuple
 from absl import logging
 import keras
 
-from iseg.layers.stable_sync_bn import SyncBatchNormalization
 from iseg.utils.common import get_tensor_shape
 from iseg.utils.keras3_utils import _N
 
@@ -86,7 +85,6 @@ class NASFPN(keras.Model):
         num_repeats: int = 5,
         use_separable_conv: bool = False,
         activation: str = "relu",
-        use_sync_bn: bool = False,
         norm_momentum: float = 0.99,
         norm_epsilon: float = 0.001,
         kernel_initializer: str = "VarianceScaling",
@@ -102,7 +100,6 @@ class NASFPN(keras.Model):
             "num_repeats": num_repeats,
             "use_separable_conv": use_separable_conv,
             "activation": activation,
-            "use_sync_bn": use_sync_bn,
             "norm_momentum": norm_momentum,
             "norm_epsilon": norm_epsilon,
             "kernel_initializer": kernel_initializer,
@@ -117,7 +114,7 @@ class NASFPN(keras.Model):
         self._conv_op = (
             keras.layers.SeparableConv2D if use_separable_conv else keras.layers.Conv2D
         )
-        self._norm_op = SyncBatchNormalization if use_sync_bn else keras.layers.BatchNormalization
+        self._norm_op = keras.layers.BatchNormalization
         self._bn_axis = -1 if keras.backend.image_data_format() == "channels_last" else 1
         self._norm_kwargs = {
             "axis": self._bn_axis,

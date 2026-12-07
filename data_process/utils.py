@@ -9,6 +9,24 @@ import tensorflow as tf
 from iseg.data_process.tf_image_utils import resize_image
 
 
+def configure_tf_data_environment(
+    use_deterministic=False,
+    run_eagerly=False,
+    num_op_parallelism_threads=-1,
+):
+    if use_deterministic:
+        tf.config.experimental.enable_op_determinism()
+    if num_op_parallelism_threads is not None and num_op_parallelism_threads > 0:
+        tf.config.threading.set_inter_op_parallelism_threads(
+            num_op_parallelism_threads
+        )
+        tf.config.threading.set_intra_op_parallelism_threads(
+            num_op_parallelism_threads
+        )
+    if run_eagerly:
+        tf.data.experimental.enable_debug_mode()
+
+
 def _crop(image, offset_height, offset_width, crop_height, crop_width):
     """Crops the given image using the provided offsets and sizes.
 

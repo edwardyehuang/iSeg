@@ -5,17 +5,11 @@
 
 import keras
 
-from iseg.layers.stable_sync_bn import (
-    StableSyncBatchNormalization,
-    SyncBatchNormalization,
-)
 from iseg.layers.groupnorm import GroupNormalization
 
 
 GLOBAL = "global"
 BATCH_NORM = "batch_norm"
-SYNC_BATCH_NORM = "sync_batch_norm"
-STABLE_SYNC_BN = "stable_sync_bn"
 GROUP_NROM = "group_norm"
 
 
@@ -65,7 +59,7 @@ def normalization(
         **kwargs,
     )
 
-    if method in (BATCH_NORM, SYNC_BATCH_NORM, STABLE_SYNC_BN):
+    if method == BATCH_NORM:
         return keras.layers.BatchNormalization(
             synchronized=False,
             **common_kwargs,

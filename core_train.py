@@ -25,7 +25,6 @@ class CoreTrain:
         use_tpu_pod=False,
         use_data_shared_policy_for_train=True,
         use_data_shared_policy_for_val=True,
-        use_mesh=False,
         training_adapters=None,
     ):
         self.model_helper = model_helper
@@ -34,7 +33,6 @@ class CoreTrain:
         self.val_image_count = val_image_count
         self.use_tpu = use_tpu
         self.use_tpu_pod = use_tpu_pod
-        self.use_mesh = use_mesh
         self.use_data_shared_policy_for_train = use_data_shared_policy_for_train
         self.use_data_shared_policy_for_val = use_data_shared_policy_for_val
         self.training_adapters = [

@@ -9,7 +9,6 @@ import h5py
 import jax
 import keras
 
-from iseg.layers.stable_sync_bn import SyncBatchNormalization
 from iseg.utils.hdf5_utils import (
     load_weights_from_hdf5_group,
     load_weights_from_hdf5_group_by_name,
@@ -63,7 +62,7 @@ def check_is_class_instance(obj, cls):
 def set_bn_momentum(model, momentum=0.99):
     for layer in get_all_layers(model):
         if check_is_class_instance(
-            layer, (keras.layers.BatchNormalization, SyncBatchNormalization)
+            layer, keras.layers.BatchNormalization
         ):
             layer.momentum = momentum
 
@@ -71,7 +70,7 @@ def set_bn_momentum(model, momentum=0.99):
 def set_bn_epsilon(model, epsilon=1e-3):
     for layer in get_all_layers(model):
         if check_is_class_instance(
-            layer, (keras.layers.BatchNormalization, SyncBatchNormalization)
+            layer, keras.layers.BatchNormalization
         ):
             layer.epsilon = epsilon
 

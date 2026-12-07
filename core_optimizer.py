@@ -5,7 +5,7 @@
 
 import keras
 
-import iseg.optimizers.modern as modern_optimizers
+import iseg.optimizers as modern_optimizers
 from iseg.optimizers.polydecay import WarmUpPolyDecay
 
 
