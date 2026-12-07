@@ -16,36 +16,24 @@
 # Code is largely modified based on offical implementation at
 # https://github.com/google-research/deeplab2/blob/main/model/pixel_encoder/moat.py
 
-# We fixed many bugs and improved code structure for TensorFlow 2.0
+import keras
 
-
-import tensorflow as tf
-
-from .moat_blocks import MBConvBlock
-from .moat_blocks import MOATBlock
-
+from .moat_blocks import MBConvBlock, MOATBlock
 from iseg.layers.normalizations import normalization
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
+from iseg.utils.slash_utils import replace_slash as _N
 
-
-# This handles the invalid name scope of tf.keras.sequential
-# used in stem layers.
-_STEM_LAYER_NAME_SCOPE = 'stem'
-
+_STEM_LAYER_NAME_SCOPE = "stem"
 _STRIDE_16_POSITION_EMBEDDING_SIZE = 14
 _STRIDE_32_POSITION_EMBEDDING_SIZE = 7
 
-DEFAULT_POS_EMB_SIZE=[
-    None, None,
-    _STRIDE_16_POSITION_EMBEDDING_SIZE,
-    _STRIDE_32_POSITION_EMBEDDING_SIZE
-]
+DEFAULT_POS_EMB_SIZE = [None, None, _STRIDE_16_POSITION_EMBEDDING_SIZE, _STRIDE_32_POSITION_EMBEDDING_SIZE]
 
-class MOAT(Keras3_Model_Wrapper):
+
+class MOAT(keras.Model):
     """MOAT backbone."""
 
     def __init__(
-        self, 
+        self,
         stem_size,
         block_type_list,
         num_blocks,
@@ -55,23 +43,19 @@ class MOAT(Keras3_Model_Wrapper):
         se_ratio=0.25,
         head_size=32,
         window_size=[None, None, None, None],
-        position_embedding_size=[
-            None, None,
-            _STRIDE_16_POSITION_EMBEDDING_SIZE,
-            _STRIDE_32_POSITION_EMBEDDING_SIZE
-        ],
+        position_embedding_size=DEFAULT_POS_EMB_SIZE,
         use_checkpointing_for_attention=False,
         global_attention_at_end_of_moat_stage=False,
         relative_position_embedding_type="2d_multi_head",
         ln_epsilon=1e-5,
         pool_size=2,
         survival_prob=None,
-        kernel_initializer=tf.random_normal_initializer(stddev=0.02),
-        bias_initializer=tf.zeros_initializer,
+        kernel_initializer=None,
+        bias_initializer="zeros",
         return_endpoints=False,
         name="moat",
     ):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         stage_number = len(block_type_list)
 
@@ -79,77 +63,59 @@ class MOAT(Keras3_Model_Wrapper):
             position_embedding_size = [None] * stage_number
             relative_position_embedding_type = None
 
-        if (len(num_blocks) != stage_number or len(hidden_size) != stage_number):
-            raise ValueError('The lengths of block_type, num_blocks and hidden_size ',
-                'should be the same.')
+        if len(num_blocks) != stage_number or len(hidden_size) != stage_number:
+            raise ValueError("The lengths of block_type, num_blocks and hidden_size should be the same.")
 
         self.stem_size = stem_size
         self.block_type = block_type_list
         self.num_blocks = num_blocks
         self.hidden_size = hidden_size
-
         self.stage_stride = stage_stride
         self.expansion_rate = expansion_rate
         self.se_ratio = se_ratio
         self.head_size = head_size
-
         self.window_size = window_size
         self.position_embedding_size = position_embedding_size
-
         self.use_checkpointing_for_attention = use_checkpointing_for_attention
-
         self.global_attention_at_end_of_moat_stage = global_attention_at_end_of_moat_stage
         self.relative_position_embedding_type = relative_position_embedding_type
-
         self.ln_epsilon = ln_epsilon
         self.pool_size = pool_size
         self.survival_prob = survival_prob
-
-        self.kernel_initializer = kernel_initializer
+        self.kernel_initializer = kernel_initializer or keras.initializers.RandomNormal(stddev=0.02)
         self.bias_initializer = bias_initializer
-
         self.return_endpoints = return_endpoints
 
     def _build_stem(self):
         stem_layers = []
         for i in range(len(self.stem_size)):
-            conv_layer = tf.keras.layers.Conv2D(
-                filters=self.stem_size[i],
-                kernel_size=3,
-                strides=2 if i == 0 else 1,
-                padding='same',
-                kernel_initializer=self.kernel_initializer,
-                bias_initializer=self.bias_initializer,
-                use_bias=True,
-                name=f"{_STEM_LAYER_NAME_SCOPE}/conv_{i}"
-            )
-            stem_layers.append(conv_layer)
-            if i < len(self.stem_size) - 1:
-                stem_layers.append(self.norm_class(name=f"{_STEM_LAYER_NAME_SCOPE}/norm_{i}"))
-                stem_layers.append(
-                    tf.keras.layers.Activation(self.activation, name=f"{_STEM_LAYER_NAME_SCOPE}/act_{i}")
+            stem_layers.append(
+                keras.layers.Conv2D(
+                    filters=self.stem_size[i],
+                    kernel_size=3,
+                    strides=2 if i == 0 else 1,
+                    padding="same",
+                    kernel_initializer=self.kernel_initializer,
+                    bias_initializer=self.bias_initializer,
+                    use_bias=True,
+                    name=_N(f"{_STEM_LAYER_NAME_SCOPE}/conv_{i}"),
                 )
-        # The name scope of tf.keras.Sequential is invalid, see error handling
-        # in the part of loading checkpoints in function get_model.
-        self._stem = tf.keras.Sequential(
-            layers=stem_layers,
-            name='stem'
-        )
+            )
+            if i < len(self.stem_size) - 1:
+                stem_layers.append(self.norm_class(name=_N(f"{_STEM_LAYER_NAME_SCOPE}/norm_{i}")))
+                stem_layers.append(keras.layers.Activation(self.activation, name=_N(f"{_STEM_LAYER_NAME_SCOPE}/act_{i}")))
+        self._stem = keras.Sequential(layers=stem_layers, name="stem")
 
     def _adjust_survival_rate(self, block_id, total_num_blocks):
         survival_prob = self.survival_prob
         if survival_prob is not None:
             drop_rate = 1.0 - survival_prob
             survival_prob = 1.0 - drop_rate * block_id / total_num_blocks
-
         return survival_prob
 
-
     def build(self, input_shape) -> None:
-        norm_class = normalization
-        self.norm_class = norm_class
-        self.activation = tf.nn.gelu
-
+        self.norm_class = normalization
+        self.activation = keras.activations.gelu
         self._build_stem()
 
         self._blocks = []
@@ -157,29 +123,21 @@ class MOAT(Keras3_Model_Wrapper):
 
         for stage_id in range(len(self.block_type)):
             stage_blocks = []
-
             stage_num_blocks = self.num_blocks[stage_id]
             stage_block_type = self.block_type[stage_id]
 
             for local_block_id in range(stage_num_blocks):
-
-                block_stride = 1
-                if local_block_id == 0:
-                    block_stride = self.stage_stride[stage_id]
-
+                block_stride = self.stage_stride[stage_id] if local_block_id == 0 else 1
                 block_id = sum(self.num_blocks[:stage_id]) + local_block_id
-                survival_prob = self._adjust_survival_rate(
-                    block_id, total_num_blocks
-                )
-
+                survival_prob = self._adjust_survival_rate(block_id, total_num_blocks)
                 block_name = "block_{:0>2d}_{:0>2d}".format(stage_id, local_block_id)
-
                 local_window_size = self.window_size[stage_id]
 
-                if (local_block_id == stage_num_blocks - 1 and 
-                    stage_block_type == "moat" and 
-                    self.global_attention_at_end_of_moat_stage):
-
+                if (
+                    local_block_id == stage_num_blocks - 1
+                    and stage_block_type == "moat"
+                    and self.global_attention_at_end_of_moat_stage
+                ):
                     local_window_size = None
 
                 if stage_block_type == "mbconv":
@@ -205,7 +163,7 @@ class MOAT(Keras3_Model_Wrapper):
                         norm_class=self.norm_class,
                         activation=self.activation,
                         survival_prob=self.survival_prob,
-                        head_size=self.head_size, #?
+                        head_size=self.head_size,
                         window_size=local_window_size,
                         relative_position_embedding_type=self.relative_position_embedding_type,
                         position_embedding_size=self.position_embedding_size[stage_id],
@@ -213,7 +171,7 @@ class MOAT(Keras3_Model_Wrapper):
                         kernel_initializer=self.kernel_initializer,
                         bias_initializer=self.bias_initializer,
                         use_checkpointing_for_attention=self.use_checkpointing_for_attention,
-                        name=block_name
+                        name=block_name,
                     )
                 else:
                     raise ValueError(f"Unsupported block_type: {stage_block_type}")
@@ -225,18 +183,16 @@ class MOAT(Keras3_Model_Wrapper):
         super().build(input_shape)
 
     def call(self, inputs, training=False, mask=None):
-        
         output = self._stem(inputs, training=training)
         endpoints = [output]
 
-        for _, stage_blocks in enumerate(self._blocks):
+        for stage_blocks in self._blocks:
             for block in stage_blocks:
                 output = block(output, training=training)
             endpoints += [output]
 
         if self.return_endpoints:
-            assert len(endpoints) == 5
-
+            assert len(endpoints) == len(self._blocks) + 1
             return endpoints
 
         return output
@@ -245,7 +201,7 @@ class MOAT(Keras3_Model_Wrapper):
 def moat0(return_endpoints=False, use_pos_emb=True):
     return MOAT(
         stem_size=[64, 64],
-        block_type_list=['mbconv', 'mbconv', 'moat', 'moat'],
+        block_type_list=["mbconv", "mbconv", "moat", "moat"],
         num_blocks=[2, 3, 7, 2],
         hidden_size=[96, 192, 384, 768],
         position_embedding_size=DEFAULT_POS_EMB_SIZE if use_pos_emb else None,
@@ -253,10 +209,11 @@ def moat0(return_endpoints=False, use_pos_emb=True):
         return_endpoints=return_endpoints,
     )
 
+
 def moat1(return_endpoints=False, use_pos_emb=True):
     return MOAT(
         stem_size=[64, 64],
-        block_type_list=['mbconv', 'mbconv', 'moat', 'moat'],
+        block_type_list=["mbconv", "mbconv", "moat", "moat"],
         num_blocks=[2, 6, 14, 2],
         hidden_size=[96, 192, 384, 768],
         position_embedding_size=DEFAULT_POS_EMB_SIZE if use_pos_emb else None,
@@ -268,7 +225,7 @@ def moat1(return_endpoints=False, use_pos_emb=True):
 def moat2(return_endpoints=False, use_pos_emb=True):
     return MOAT(
         stem_size=[128, 128],
-        block_type_list=['mbconv', 'mbconv', 'moat', 'moat'],
+        block_type_list=["mbconv", "mbconv", "moat", "moat"],
         num_blocks=[2, 6, 14, 2],
         hidden_size=[128, 256, 512, 1024],
         position_embedding_size=DEFAULT_POS_EMB_SIZE if use_pos_emb else None,
@@ -280,7 +237,7 @@ def moat2(return_endpoints=False, use_pos_emb=True):
 def moat3(return_endpoints=False, use_pos_emb=True):
     return MOAT(
         stem_size=[160, 160],
-        block_type_list=['mbconv', 'mbconv', 'moat', 'moat'],
+        block_type_list=["mbconv", "mbconv", "moat", "moat"],
         num_blocks=[2, 12, 28, 2],
         hidden_size=[160, 320, 640, 1280],
         position_embedding_size=DEFAULT_POS_EMB_SIZE if use_pos_emb else None,
@@ -288,10 +245,11 @@ def moat3(return_endpoints=False, use_pos_emb=True):
         return_endpoints=return_endpoints,
     )
 
+
 def moat4(return_endpoints=False, use_pos_emb=True):
     return MOAT(
         stem_size=[256, 256],
-        block_type_list=['mbconv', 'mbconv', 'moat', 'moat'],
+        block_type_list=["mbconv", "mbconv", "moat", "moat"],
         num_blocks=[2, 12, 28, 2],
         hidden_size=[256, 512, 1024, 2048],
         position_embedding_size=DEFAULT_POS_EMB_SIZE if use_pos_emb else None,

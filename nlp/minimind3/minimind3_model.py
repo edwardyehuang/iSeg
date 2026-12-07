@@ -1,25 +1,19 @@
-import tensorflow as tf
 import keras
+import numpy as np
 
 from iseg.nlp.minimind3.minimind3_config import MiniMind3Config
 from iseg.nlp.minimind3.minimind3_layers import (
-    MiniMind3RMSNorm,
     MiniMind3DecoderBlock,
+    MiniMind3RMSNorm,
 )
 
 
 class MiniMind3Model(keras.Model):
-    """minimind-3 decoder-only language model (dense, Qwen3-style).
-
-    The lm head is tied to the token embedding, as in the original model.
-    `call(input_ids)` returns `(logits, caches)`, where logits have shape
-    [batch, seq_len, vocab_size].
-    """
+    """MiniMind-3 decoder-only language model with a tied LM head."""
 
     def __init__(self, config: MiniMind3Config = None, **kwargs):
         super().__init__(**kwargs)
         self.config = config or MiniMind3Config()
-
         self.embed_tokens = keras.layers.Embedding(
             self.config.vocab_size,
             self.config.hidden_size,
@@ -34,17 +28,7 @@ class MiniMind3Model(keras.Model):
         )
 
     def call(self, input_ids, caches=None, start_pos=0):
-        """Runs the model.
-
-        Args:
-            input_ids: int tensor [batch, seq_len].
-            caches: optional list of per-layer (key, value) cache tuples.
-            start_pos: int. Position offset of the first input token.
-
-        Returns:
-            (logits, new_caches): logits [batch, seq_len, vocab_size] and
-            the updated per-layer caches.
-        """
+        """Return logits and updated per-layer `(key, value)` caches."""
         x = self.embed_tokens(input_ids)
         new_caches = []
         for i, block in enumerate(self.blocks):
@@ -52,11 +36,12 @@ class MiniMind3Model(keras.Model):
             x, new_cache = block(x, cache=cache, start_pos=start_pos)
             new_caches.append(new_cache)
         x = self.norm(x)
-        # Tied lm head: logits = hidden @ embedding^T.
-        logits = tf.matmul(x, self.embed_tokens.embeddings, transpose_b=True)
+        logits = keras.ops.matmul(
+            x, keras.ops.transpose(self.embed_tokens.embeddings)
+        )
         return logits, new_caches
 
     def build_model(self):
-        """Builds all weights eagerly (input shape [batch, seq_len])."""
-        self(tf.zeros((1, 1), dtype=tf.int32))
+        """Eagerly create all variables with a one-token forward pass."""
+        self(np.zeros((1, 1), dtype=np.int32))
         return self

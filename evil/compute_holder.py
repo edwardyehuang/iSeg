@@ -3,30 +3,30 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import tensorflow as tf
-
-# WIP
+import keras
 
 
-class SimpleHolder(object):
-    def __init__(self, distribute_strategy) -> None:
-        super().__init__()
-
+class SimpleHolder:
+    def __init__(self, distribute_strategy=None, seed=0):
         self.distribute_strategy = distribute_strategy
+        self.seed = seed
 
-    @tf.function
     def call(self, inputs):
-
-        a = inputs * tf.random.uniform(tf.shape(inputs))
-
-        return
+        noise = keras.random.uniform(
+            keras.ops.shape(inputs),
+            dtype=inputs.dtype,
+            seed=self.seed,
+        )
+        return inputs * noise
 
     def data_generator(self):
-
-        return tf.random.uniform(shape=(16, 32, 32, 3))
+        return keras.random.uniform(
+            shape=(16, 32, 32, 3),
+            seed=self.seed,
+        )
 
     def __call__(self, inputs):
-
+        if self.distribute_strategy is None:
+            return self.call(inputs)
         with self.distribute_strategy.scope():
-
-            self.distribute_strategy.run(self.call, args=(inputs,))
+            return self.call(inputs)

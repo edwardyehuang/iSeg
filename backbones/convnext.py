@@ -8,15 +8,14 @@
 import keras
 import numpy as np
 
-from iseg.utils.drops import drop_path
-from iseg.backbones.utils.layerwise_decay import decay_layers_lr
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper, _N
+from iseg.backbones.utils.drop_path import DropPath
+from iseg.utils.slash_utils import replace_slash as _N
 
 
-class Block(Keras3_Model_Wrapper):
+class Block(keras.Model):
     def __init__(self, filters, drop_path_prob=0.0, layer_scale_init_value=1e-6, name=None):
 
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.drop_path_prob = drop_path_prob
         self.layer_scale_init_value = layer_scale_init_value
@@ -28,14 +27,15 @@ class Block(Keras3_Model_Wrapper):
 
         self.pwconv1 = keras.layers.Dense(units=4 * filters, name=_N(f"{self.name}/pwconv1"))
         self.pwconv2 = keras.layers.Dense(units=filters, name=_N(f"{self.name}/pwconv2"))
+        self.drop_path = DropPath(drop_path_prob)
 
     def build(self, input_shape):
 
         self.gamma = (
             self.add_weight(
-                name=f"gamma",
+                name="gamma",
                 shape=[self.filters],
-                initializer=keras.initializers.Constant(self.layer_scale_init_value * keras.ops.ones([self.filters])),
+                initializer=keras.initializers.Constant(self.layer_scale_init_value),
                 trainable=True,
             )
             if self.layer_scale_init_value > 0
@@ -54,18 +54,17 @@ class Block(Keras3_Model_Wrapper):
         x = self.pwconv2(x)
 
         if self.gamma is not None:
-            x *= keras.ops.cast(self.gamma, x.dtype)
+            x = x * keras.ops.cast(self.gamma, x.dtype)
 
-        if self.drop_path_prob != 0.0 and training:
-            x = drop_path(x, drop_prob=self.drop_path_prob, training=training)
-        x += keras.ops.cast(inputs, x.dtype)
+        x = self.drop_path(x, training=training)
+        x = x + keras.ops.cast(inputs, x.dtype)
 
         return x
 
 
-class DownSampleLayer(Keras3_Model_Wrapper):
+class DownSampleLayer(keras.Model):
     def __init__(self, filters=96, strides=2, swap=False, name=None):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.swap = swap
         names = ["1", "0"] if swap else ["0", "1"]
@@ -91,10 +90,10 @@ class DownSampleLayer(Keras3_Model_Wrapper):
         return x
 
 
-class Stage(Keras3_Model_Wrapper):
+class Stage(keras.Model):
     def __init__(self, filters=96, depth=3, drop_path_probs=[], layer_scale_init_value=1e-6, name=None):
 
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         assert len(drop_path_probs) == 0 or len(drop_path_probs) == depth
 
@@ -125,7 +124,7 @@ class Stage(Keras3_Model_Wrapper):
         return x
 
 
-class ConvNeXt(Keras3_Model_Wrapper):
+class ConvNeXt(keras.Model):
     def __init__(
         self,
         depths=[3, 3, 9, 3],
@@ -135,7 +134,7 @@ class ConvNeXt(Keras3_Model_Wrapper):
         return_endpoints=False,
         name=None,
     ):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.return_endpoints = return_endpoints
 
@@ -195,6 +194,8 @@ class ConvNeXt(Keras3_Model_Wrapper):
         self, 
         rate=0.99
     ):
+
+        from iseg.backbones.utils.layerwise_decay import decay_layers_lr
 
         stages = list(self.stages)
         stages.reverse()

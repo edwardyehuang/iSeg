@@ -11,19 +11,15 @@ import iseg.static_strings as ss
 import keras
 
 from iseg.layers.normalizations import normalization
-
 from iseg.backbones.resnet_blocks import BlockType1, BlockType2
 from iseg.backbones.resnet_blocks_small import BlockType2Small
-
-from iseg.backbones.utils.layerwise_decay import decay_layers_lr
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
 
 BN_EPSILON = 1.001e-5
 
 DEFAULT_CONV_FUNC = keras.layers.Conv2D
 
 
-class Stack(Keras3_Model_Wrapper):
+class Stack(keras.Model):
     def __init__(
         self, 
         filters, 
@@ -92,7 +88,7 @@ class Stack(Keras3_Model_Wrapper):
             return x
 
 
-class Stack2(Keras3_Model_Wrapper):
+class Stack2(keras.Model):
     def __init__(
         self, 
         filters, 
@@ -185,7 +181,7 @@ class Stack2(Keras3_Model_Wrapper):
             return x
 
 
-class ResNet(Keras3_Model_Wrapper):
+class ResNet(keras.Model):
     def __init__(
         self, 
         stacks, 
@@ -288,6 +284,8 @@ class ResNet(Keras3_Model_Wrapper):
         self, 
         rate=0.99
     ):
+
+        from iseg.backbones.utils.layerwise_decay import decay_layers_lr
 
         stages = list(self.stacks)
 

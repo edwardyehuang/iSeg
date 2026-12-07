@@ -1,77 +1,71 @@
-import tensorflow as tf
+import jax
+import jax.numpy as jnp
+import numpy as np
 
 
 def _apply_top_k(logits, top_k):
     if top_k is None or top_k <= 0:
         return logits
-    kth_values = tf.math.top_k(logits, top_k).values[:, -1:]
-    return tf.where(
-        logits < kth_values, tf.cast(-float("inf"), logits.dtype), logits
-    )
+    k = min(int(top_k), logits.shape[-1])
+    kth_values = jax.lax.top_k(logits, k)[0][:, -1:]
+    return jnp.where(logits < kth_values, -jnp.inf, logits)
 
 
 def _apply_top_p(logits, top_p):
     if top_p is None or top_p >= 1.0:
         return logits
-    sorted_logits = tf.sort(logits, direction="DESCENDING", axis=-1)
-    sorted_indices = tf.argsort(logits, direction="DESCENDING", axis=-1)
-    cumulative_probs = tf.cumsum(tf.nn.softmax(sorted_logits, axis=-1), axis=-1)
+    sorted_indices = jnp.argsort(logits, axis=-1)[:, ::-1]
+    sorted_logits = jnp.take_along_axis(logits, sorted_indices, axis=-1)
+    cumulative_probs = jnp.cumsum(
+        jax.nn.softmax(sorted_logits, axis=-1), axis=-1
+    )
     sorted_mask = cumulative_probs > top_p
-    # Shift right so the first token above the threshold is kept.
-    sorted_mask = tf.concat(
-        [tf.zeros_like(sorted_mask[:, :1], dtype=tf.bool), sorted_mask[:, :-1]],
-        axis=-1,
+    sorted_mask = jnp.concatenate(
+        [jnp.zeros_like(sorted_mask[:, :1]), sorted_mask[:, :-1]], axis=-1
     )
-    sorted_logits = tf.where(
-        sorted_mask, tf.cast(-float("inf"), logits.dtype), sorted_logits
-    )
-    inverse_indices = tf.argsort(sorted_indices, axis=-1)
-    return tf.gather(sorted_logits, inverse_indices, batch_dims=1)
+    sorted_logits = jnp.where(sorted_mask, -jnp.inf, sorted_logits)
+    inverse_indices = jnp.argsort(sorted_indices, axis=-1)
+    return jnp.take_along_axis(sorted_logits, inverse_indices, axis=-1)
 
 
-def sample_next_token(logits, temperature=0.85, top_p=0.95, top_k=50):
-    """Samples one token from logits [batch, vocab], matching the sampling
-    pipeline of minimind's `generate` (temperature -> top_k -> top_p)."""
-    logits = tf.cast(logits, tf.float32) / temperature
+def sample_next_token(
+    logits,
+    temperature=0.85,
+    top_p=0.95,
+    top_k=50,
+    rng_key=None,
+    seed=None,
+):
+    """Sample `[batch, 1]` token ids using temperature, top-k, then top-p."""
+    logits = jnp.asarray(logits, dtype=jnp.float32)
+    if temperature is not None and temperature <= 0:
+        return jnp.argmax(logits, axis=-1)[:, None]
+    if temperature is None or temperature <= 0:
+        raise ValueError("temperature must be positive or <= 0 for greedy decoding")
+    if top_p is not None and not 0 < top_p <= 1:
+        raise ValueError("top_p must be in (0, 1]")
+    logits = logits / temperature
     logits = _apply_top_k(logits, top_k)
     logits = _apply_top_p(logits, top_p)
-    return tf.random.categorical(logits, num_samples=1)
+    if rng_key is None:
+        rng_key = jax.random.PRNGKey(0 if seed is None else seed)
+    return jax.random.categorical(rng_key, logits, axis=-1)[:, None]
 
 
 def _get_compiled_fns(model):
-    """Returns cached (prefill_fn, decode_fn) tf.functions for `model`.
-
-    Graph compilation removes the per-op eager overhead that otherwise
-    dominates single-token decode steps. Dynamic sequence dimensions keep
-    each function to a single trace.
-    """
+    """Return model-local jitted prefill and cached decode functions."""
     fns = getattr(model, "_minimind3_compiled_fns", None)
-    if fns is not None:
-        return fns
-
-    num_layers = len(model.blocks)
-    cache_spec = tf.TensorSpec(
-        [1, None, model.config.num_key_value_heads, model.config.head_dim],
-        tf.float32,
-    )
-    caches_spec = [(cache_spec, cache_spec) for _ in range(num_layers)]
-
-    @tf.function(input_signature=[tf.TensorSpec([1, None], tf.int32)])
-    def prefill_fn(input_ids):
-        return model(input_ids, caches=None, start_pos=0)
-
-    @tf.function(
-        input_signature=[
-            tf.TensorSpec([1, 1], tf.int32),
-            caches_spec,
-            tf.TensorSpec([], tf.int32),
-        ]
-    )
-    def decode_fn(token_id, caches, start_pos):
-        return model(token_id, caches=caches, start_pos=start_pos)
-
-    fns = (prefill_fn, decode_fn)
-    model._minimind3_compiled_fns = fns
+    if fns is None:
+        prefill_fn = jax.jit(
+            lambda input_ids: model(input_ids, caches=None, start_pos=0)
+        )
+        decode_fn = jax.jit(
+            lambda token_id, caches, start_pos: model(
+                token_id, caches=caches, start_pos=start_pos
+            )
+        )
+        fns = (prefill_fn, decode_fn)
+        model._minimind3_compiled_fns = fns
     return fns
 
 
@@ -86,62 +80,49 @@ def generate(
     seed=None,
     use_cache=True,
 ):
-    """Sampling loop with optional KV cache.
+    """Generate one sequence and return token ids excluding the prompt."""
+    if not input_ids:
+        raise ValueError("input_ids must contain at least one token")
+    if max_new_tokens < 0:
+        raise ValueError("max_new_tokens must be non-negative")
+    if max_new_tokens == 0:
+        return []
+    if not model.built:
+        model.build_model()
 
-    Args:
-        model: `MiniMind3Model` returning (logits, caches).
-        input_ids: list of ints (single sequence, batch size 1).
-        max_new_tokens: maximum number of tokens to generate.
-        temperature / top_p / top_k: sampling hyperparameters.
-        eos_token_id: stop token id.
-        seed: optional int for reproducible sampling.
-        use_cache: if True, only the newly generated token is fed at each
-            step (KV cache, graph compiled); if False, the full prefix is
-            recomputed eagerly each step.
-
-    Returns:
-        List of generated token ids (excluding the prompt).
-    """
-    if seed is not None:
-        tf.random.set_seed(seed)
     prompt_len = len(input_ids)
+    ids = jnp.asarray([input_ids], dtype=jnp.int32)
+    key = jax.random.PRNGKey(0 if seed is None else seed)
+    generated = []
 
     if use_cache:
         prefill_fn, decode_fn = _get_compiled_fns(model)
-        logits, caches = prefill_fn(tf.constant([input_ids], dtype=tf.int32))
-        generated = []
-        for step in range(max_new_tokens):
-            next_token = sample_next_token(
-                logits[:, -1, :],
-                temperature=temperature,
-                top_p=top_p,
-                top_k=top_k,
-            )
-            next_id = int(next_token[0, 0].numpy())
-            generated.append(next_id)
-            if eos_token_id is not None and next_id == eos_token_id:
-                break
-            if step + 1 < max_new_tokens:
-                logits, caches = decode_fn(
-                    tf.constant([[next_id]], dtype=tf.int32),
-                    caches,
-                    tf.constant(prompt_len + step, dtype=tf.int32),
-                )
-        return generated
+        logits, caches = prefill_fn(ids)
 
-    # No-cache path: recompute the full prefix each step (eager).
-    ids = tf.constant([input_ids], dtype=tf.int32)
-    generated = []
-    for _ in range(max_new_tokens):
-        logits, _ = model(ids, caches=None, start_pos=0)
+    for step in range(max_new_tokens):
+        if not use_cache:
+            logits, _ = model(ids, caches=None, start_pos=0)
         next_token = sample_next_token(
-            logits[:, -1, :], temperature=temperature, top_p=top_p, top_k=top_k
+            logits[:, -1, :],
+            temperature=temperature,
+            top_p=top_p,
+            top_k=top_k,
+            rng_key=jax.random.fold_in(key, step),
         )
-        next_id = int(next_token[0, 0].numpy())
+        next_id = int(np.asarray(next_token)[0, 0])
         generated.append(next_id)
-        ids = tf.concat(
-            [ids, tf.constant([[next_id]], dtype=tf.int32)], axis=1
-        )
         if eos_token_id is not None and next_id == eos_token_id:
             break
+        if step + 1 == max_new_tokens:
+            break
+        if use_cache:
+            logits, caches = decode_fn(
+                jnp.asarray([[next_id]], dtype=jnp.int32),
+                caches,
+                jnp.asarray(prompt_len + step, dtype=jnp.int32),
+            )
+        else:
+            ids = jnp.concatenate(
+                [ids, jnp.asarray([[next_id]], dtype=jnp.int32)], axis=1
+            )
     return generated

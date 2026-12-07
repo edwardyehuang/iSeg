@@ -1,10 +1,9 @@
 import keras
 
 from iseg.layers.rmsnorm import RMSNormalization
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
 
 
-class AttentionResidual(Keras3_Model_Wrapper):
+class AttentionResidual(keras.Model):
     """Full Attention Residual from Kimi Team (arXiv:2603.15031).
 
     Each value is either the initial embedding or the unaccumulated output of

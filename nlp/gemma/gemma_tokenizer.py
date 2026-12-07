@@ -1,108 +1,120 @@
-# Copyright 2024 The KerasNLP Authors
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     https://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+import base64
 import copy
+import json
+import os
 
-from keras_nlp.src.utils.python_utils import classproperty
-
-from keras_nlp.tokenizers import SentencePieceTokenizer
+import numpy as np
 
 from iseg.nlp.gemma.gemma_presets import backbone_presets
 
 
-class GemmaTokenizer(SentencePieceTokenizer):
-    """Gemma tokenizer layer based on SentencePiece.
+class GemmaTokenizer:
+    """Host-side SentencePiece tokenizer with Gemma special-token checks."""
 
-    This tokenizer class will tokenize raw strings into integer sequences and
-    is based on `keras_nlp.tokenizers.SentencePieceTokenizer`. Unlike the
-    underlying tokenizer, it will check for all special tokens needed by
-    Gemma models and provides a `from_preset()` method to automatically
-    download a matching vocabulary for a Gemma preset.
-
-    If input is a batch of strings (rank > 0), the layer will output a
-    `tf.RaggedTensor` where the last dimension of the output is ragged.
-
-    If input is a scalar string (rank == 0), the layer will output a dense
-    `tf.Tensor` with static shape `[None]`.
-
-    Args:
-        proto: Either a `string` path to a SentencePiece proto file, or a
-            `bytes` object with a serialized SentencePiece proto. See the
-            [SentencePiece repository](https://github.com/google/sentencepiece)
-            for more details on the format.
-
-    Examples:
-
-    ```python
-    # Unbatched input.
-    tokenizer = keras_nlp.models.GemmaTokenizer.from_preset("gemma_2b_en")
-    tokenizer("The quick brown fox jumped.")
-
-    # Batched input.
-    tokenizer(["The quick brown fox jumped.", "The fox slept."])
-
-    # Detokenization.
-    tokenizer.detokenize(tokenizer("The quick brown fox jumped."))
-
-    # Custom vocabulary.
-    bytes_io = io.BytesIO()
-    ds = tf.data.Dataset.from_tensor_slices(["The quick brown fox jumped."])
-    sentencepiece.SentencePieceTrainer.train(
-        sentence_iterator=ds.as_numpy_iterator(),
-        model_writer=bytes_io,
-        vocab_size=8,
-        model_type="WORD",
-        pad_id=0,
-        bos_id=1,
-        eos_id=2,
-        unk_id=3,
-        pad_piece="<pad>",
-        bos_piece="<bos>",
-        eos_piece="<eos>",
-        unk_piece="<unk>",
-    )
-    tokenizer = keras_nlp.models.GemmaTokenizer(
-        proto=bytes_io.getvalue(),
-    )
-    tokenizer("The quick brown fox jumped.")
-    ```
-    """
-
-    def __init__(self, proto, **kwargs):
+    def __init__(self, proto=None, **kwargs):
+        del kwargs
         self.start_token = "<bos>"
         self.end_token = "<eos>"
         self.pad_token = "<pad>"
-
-        super().__init__(proto=proto, **kwargs)
+        self._processor = None
+        self.set_proto(proto)
 
     def set_proto(self, proto):
-        super().set_proto(proto)
-        if proto is not None:
-            for token in [self.end_token, self.pad_token]:
-                if token not in self.get_vocabulary():
-                    raise ValueError(
-                        f"Cannot find token `'{token}'` in the provided "
-                        f"`vocabulary`. Please provide `'{token}'` in your "
-                        "`vocabulary` or use a pretrained `vocabulary` name."
-                    )
-            self.start_token_id = self.token_to_id(self.start_token)
-            self.end_token_id = self.token_to_id(self.end_token)
-            self.pad_token_id = self.token_to_id(self.pad_token)
+        if proto is None:
+            self._processor = None
+            self.start_token_id = self.end_token_id = self.pad_token_id = None
+            return
+        try:
+            import sentencepiece
+        except ImportError as error:
+            raise ImportError(
+                "GemmaTokenizer requires the optional `sentencepiece` package "
+                "on the host; model computation does not require it."
+            ) from error
+        processor = sentencepiece.SentencePieceProcessor()
+        if isinstance(proto, (str, os.PathLike)):
+            processor.load(os.fspath(proto))
         else:
-            self.start_token_id = None
-            self.end_token_id = None
-            self.pad_token_id = None
+            processor.load_from_serialized_proto(bytes(proto))
+        self._processor = processor
+        vocabulary = self.get_vocabulary()
+        for token in (self.start_token, self.end_token, self.pad_token):
+            if token not in vocabulary:
+                raise ValueError(f"Cannot find required token `{token}` in vocabulary")
+        self.start_token_id = self.token_to_id(self.start_token)
+        self.end_token_id = self.token_to_id(self.end_token)
+        self.pad_token_id = self.token_to_id(self.pad_token)
 
-    @classproperty
+    def _require_processor(self):
+        if self._processor is None:
+            raise ValueError("A SentencePiece proto must be loaded before tokenization")
+        return self._processor
+
+    def vocabulary_size(self):
+        return len(self._require_processor())
+
+    def get_vocabulary(self):
+        processor = self._require_processor()
+        return [processor.id_to_piece(i) for i in range(len(processor))]
+
+    def token_to_id(self, token):
+        return int(self._require_processor().piece_to_id(token))
+
+    def id_to_token(self, token_id):
+        return self._require_processor().id_to_piece(int(token_id))
+
+    def tokenize(self, inputs):
+        processor = self._require_processor()
+        if isinstance(inputs, str):
+            return np.asarray(processor.encode(inputs), dtype=np.int32)
+        if isinstance(inputs, np.ndarray) and inputs.ndim == 0:
+            return self.tokenize(str(inputs.item()))
+        return [self.tokenize(value) for value in inputs]
+
+    def __call__(self, inputs):
+        return self.tokenize(inputs)
+
+    def detokenize(self, token_ids):
+        processor = self._require_processor()
+        if isinstance(token_ids, np.ndarray) and token_ids.ndim <= 1:
+            return processor.decode(np.asarray(token_ids).astype(int).tolist())
+        if isinstance(token_ids, (list, tuple)) and (
+            not token_ids or isinstance(token_ids[0], (int, np.integer))
+        ):
+            return processor.decode([int(value) for value in token_ids])
+        return [self.detokenize(value) for value in token_ids]
+
+    def encode(self, text):
+        return self.tokenize(text)
+
+    def decode(self, token_ids):
+        return self.detokenize(token_ids)
+
+    @classmethod
     def presets(cls):
         return copy.deepcopy(backbone_presets)
+
+    @classmethod
+    def from_preset(cls, preset, **kwargs):
+        if not os.path.isdir(preset):
+            raise ValueError(
+                "GemmaTokenizer.from_preset expects a downloaded preset directory; "
+                "remote Kaggle handles are not resolved without KerasNLP."
+            )
+        model_path = os.path.join(preset, "tokenizer.model")
+        if os.path.isfile(model_path):
+            return cls(model_path, **kwargs)
+        config_path = os.path.join(preset, "tokenizer.json")
+        if not os.path.isfile(config_path):
+            raise FileNotFoundError(
+                f"No tokenizer.model or tokenizer.json found in {preset}"
+            )
+        with open(config_path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+        config = payload.get("config", payload)
+        proto = config.get("proto")
+        if proto is None:
+            raise ValueError(f"No serialized SentencePiece proto in {config_path}")
+        if isinstance(proto, str):
+            proto = base64.b64decode(proto)
+        return cls(proto, **kwargs)

@@ -1,168 +1,31 @@
 # Copyright 2024 The KerasNLP Authors
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     https://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# Licensed under the Apache License, Version 2.0.
 
 import copy
-import json
+import math
 
-import tensorflow as tf
+import jax
+import jax.numpy as jnp
 import keras
-
-from keras_nlp.src.models.generative_task import GenerativeTask
-from keras_nlp.src.utils.python_utils import classproperty
-from keras_nlp.src.utils.preset_utils import get_file, load_from_preset
-
+import numpy as np
 
 from iseg.nlp.gemma.gemma_backbone import GemmaBackbone
-from iseg.nlp.gemma.gemma_causal_lm_preprocessor import (
-    GemmaCausalLMPreprocessor,
-)
+from iseg.nlp.gemma.gemma_causal_lm_preprocessor import GemmaCausalLMPreprocessor
 from iseg.nlp.gemma.gemma_presets import backbone_presets
+from iseg.nlp.gemma.gemma_tokenizer import GemmaTokenizer
 
 
-class GemmaCausalLM(GenerativeTask):
-    """An end-to-end Gemma model for causal language modeling.
+class GemmaCausalLM(keras.Model):
+    """Gemma causal language model with JAX autoregressive generation."""
 
-    A causal language model (LM) predicts the next token based on previous
-    tokens. This task setup can be used to train the model unsupervised on
-    plain text input, or to autoregressively generate plain text similar to
-    the data used for training. This task can be used for pre-training or
-    fine-tuning a Gemma model, simply by calling `fit()`.
-
-    This model has a `generate()` method, which generates text based on a
-    prompt. The generation strategy used is controlled by an additional
-    `sampler` argument on `compile()`. You can recompile the model with
-    different `keras_nlp.samplers` objects to control the generation. By
-    default, `"greedy"` sampling will be used.
-
-    This model can optionally be configured with a `preprocessor` layer, in
-    which case it will automatically apply preprocessing to string inputs during
-    `fit()`, `predict()`, `evaluate()` and `generate()`. This is done by default
-    when creating the model with `from_preset()`.
-
-    Args:
-        backbone: A `keras_nlp.models.GemmaBackbone` instance.
-        preprocessor: A `keras_nlp.models.GemmaCausalLMPreprocessor` or `None`.
-            If `None`, this model will not apply preprocessing, and inputs
-            should be preprocessed before calling the model.
-
-    Examples:
-
-    Use `generate()` to do text generation.
-    ```python
-    gemma_lm = keras_nlp.models.GemmaCausalLM.from_preset("gemma_2b_en")
-    gemma_lm.generate("I want to say", max_length=30)
-
-    # Generate with batched prompts.
-    gemma_lm.generate(["This is a", "Where are you"], max_length=30)
-    ```
-
-    Compile the `generate()` function with a custom sampler.
-    ```python
-    gemma_lm = keras_nlp.models.GemmaCausalLM.from_preset("gemma_2b_en")
-    gemma_lm.compile(sampler="top_k")
-    gemma_lm.generate("I want to say", max_length=30)
-
-    gemma_lm.compile(sampler=keras_nlp.samplers.BeamSampler(num_beams=2))
-    gemma_lm.generate("I want to say", max_length=30)
-    ```
-
-    Use `generate()` without preprocessing.
-    ```python
-    prompt = {
-        # Token ids for "<bos> Keras is".
-        "token_ids": np.array([[2, 214064, 603, 0, 0, 0, 0]] * 2),
-        # Use `"padding_mask"` to indicate values that should not be overridden.
-        "padding_mask": np.array([[1, 1, 1, 0, 0, 0, 0]] * 2),
-    }
-
-    gemma_lm = keras_nlp.models.GemmaCausalLM.from_preset(
-        "gemma_2b_en",
-        preprocessor=None,
-    )
-    gemma_lm.generate(prompt)
-    ```
-
-    Call `fit()` on a single batch.
-    ```python
-    features = ["The quick brown fox jumped.", "I forgot my homework."]
-    gemma_lm = keras_nlp.models.GemmaCausalLM.from_preset("gemma_2b_en")
-    gemma_lm.fit(x=features, batch_size=2)
-    ```
-
-    Call `fit()` without preprocessing.
-    ```python
-    x = {
-        # Token ids for "<bos> Keras is deep learning library<eos>"
-        "token_ids": np.array([[2, 214064, 603, 5271, 6044, 9581, 1, 0]] * 2),
-        "padding_mask": np.array([[1, 1, 1, 1, 1, 1, 1, 0]] * 2),
-    }
-    y = np.array([[214064, 603, 5271, 6044, 9581, 3, 0, 0]] * 2)
-    sw = np.array([[1, 1, 1, 1, 1, 1, 0, 0]] * 2)
-
-    gemma_lm = keras_nlp.models.GemmaCausalLM.from_preset(
-        "gemma_2b_en",
-        preprocessor=None,
-    )
-    gemma_lm.fit(x=x, y=y, sample_weight=sw, batch_size=2)
-    ```
-
-    Custom backbone and vocabulary.
-    ```python
-    tokenizer = keras_nlp.models.GemmaTokenizer(
-        proto="proto.spm",
-    )
-    preprocessor = keras_nlp.models.GemmaCausalLMPreprocessor(
-        tokenizer=tokenizer,
-        sequence_length=128,
-    )
-    backbone = keras_nlp.models.GemmaBackbone(
-        vocabulary_size=30552,
-        num_layers=4,
-        num_heads=4,
-        hidden_dim=256,
-        intermediate_dim=512,
-        max_sequence_length=128,
-    )
-    gemma_lm = keras_nlp.models.GemmaCausalLM(
-        backbone=backbone,
-        preprocessor=preprocessor,
-    )
-    gemma_lm.fit(x=features, batch_size=2)
-    ```
-    """
-
-    def __init__(
-        self,
-        backbone,
-        preprocessor=None,
-        **kwargs,
-    ):
-        # === Layers ===
+    def __init__(self, backbone, preprocessor=None, **kwargs):
         self.backbone = backbone
         self.preprocessor = preprocessor
-
-        # === Functional Model ===
         inputs = backbone.input
         hidden_states = backbone(inputs)
         outputs = backbone.token_embedding(hidden_states, reverse=True)
-        super().__init__(
-            inputs=inputs,
-            outputs=outputs,
-            **kwargs,
-        )
-
-        # === Default compilation ===
+        super().__init__(inputs=inputs, outputs=outputs, **kwargs)
+        self.sampler = "greedy"
         self.compile(
             loss=keras.losses.SparseCategoricalCrossentropy(from_logits=True),
             optimizer=keras.optimizers.Adam(2e-5),
@@ -171,147 +34,199 @@ class GemmaCausalLM(GenerativeTask):
             jit_compile=True,
         )
 
-    @classproperty
+    def compile(self, *args, sampler="greedy", **kwargs):
+        self.sampler = sampler
+        super().compile(*args, **kwargs)
+
+    @classmethod
     def presets(cls):
         return copy.deepcopy(backbone_presets)
 
-    @classproperty
+    @classmethod
     def backbone_cls(cls):
         return GemmaBackbone
 
-    @classproperty
+    @classmethod
     def preprocessor_cls(cls):
         return GemmaCausalLMPreprocessor
 
-    def call_with_cache(
-        self,
-        token_ids,
-        cache,
-        cache_update_index,
-    ):
-        """Forward pass of `GemmaCausalLM` with cache.
-
-        `call_with_cache` adds an additional forward pass for the model for
-        autoregressive inference. Unlike calling the model directly, this method
-        allows caching previous key/value Tensors in multi-head attention layer,
-        and avoids recomputing the outputs of seen tokens.
-
-        Args:
-            token_ids: a dense int Tensor with shape `(batch_size, max_length)`.
-            cache: a dense float Tensor, the cache of key and value.
-            cache_update_index: int, or int Tensor. The index of current inputs in the
-                whole sequence.
-
-        Returns:
-            A (logits, hidden_states, cache) tuple. Where `logits` is the
-            language model logits for the input token_ids, `hidden_states` is
-            the final hidden representation of the input tokens, and `cache` is
-            the decoding cache.
-        """
+    def call_with_cache(self, token_ids, cache, cache_update_index):
+        """Return `(logits, hidden_states, cache)` for cached decoding."""
         x = self.backbone.token_embedding(token_ids)
-        x = x * tf.sqrt(tf.cast(self.backbone.hidden_dim, x.dtype))
-        # Each decoder layer has a cache; we update them separately.
+        x = x * math.sqrt(self.backbone.hidden_dim)
         caches = []
         for i, transformer_layer in enumerate(self.backbone.transformer_layers):
-            current_cache = cache[:, i, ...]
             x, next_cache = transformer_layer(
                 x,
-                cache=current_cache,
+                cache=cache[:, i, ...],
                 cache_update_index=cache_update_index,
             )
             caches.append(next_cache)
-        cache = tf.stack(caches, axis=1)
-        hidden_states = x = self.backbone.layer_norm(x)
-        logits = self.backbone.token_embedding(x, reverse=True)
+        cache = keras.ops.stack(caches, axis=1)
+        hidden_states = self.backbone.layer_norm(x)
+        logits = self.backbone.token_embedding(hidden_states, reverse=True)
         return logits, hidden_states, cache
 
     def _build_cache(self, token_ids):
-        """Build an empty cache for use with `call_with_cache()`."""
-        batch_size = tf.shape(token_ids)[0]
-        max_length = tf.shape(token_ids)[1]
-        num_layers = self.backbone.num_layers
-        num_heads = self.backbone.num_key_value_heads
-        head_dim = self.backbone.head_dim
-        shape = [batch_size, num_layers, 2, max_length, num_heads, head_dim]
-        cache = tf.zeros(shape, dtype=self.compute_dtype)
-        # Seed the cache.
+        batch_size = keras.ops.shape(token_ids)[0]
+        max_length = keras.ops.shape(token_ids)[1]
+        shape = (
+            batch_size,
+            self.backbone.num_layers,
+            2,
+            max_length,
+            self.backbone.num_key_value_heads,
+            self.backbone.head_dim,
+        )
+        cache = keras.ops.zeros(shape, dtype=self.compute_dtype)
         _, hidden_states, cache = self.call_with_cache(token_ids, cache, 0)
         return hidden_states, cache
 
-    def generate_step(
-        self,
-        inputs,
-        end_token_id=None,
-    ):
-        """A compilable generation function for a single batch of inputs.
-
-        This function represents the inner, XLA-compilable, generation function
-        for a single batch of inputs. Inputs should have the same structure as
-        model inputs, a dictionary with keys `"token_ids"` and `"padding_mask"`.
-
-        Args:
-            inputs: A dictionary with two keys `"token_ids"` and
-                `"padding_mask"` and batched tensor values.
-            end_token_id: The id of the end token to stop on. If all
-                sequences have produced a new `end_token_id`, generation
-                will stop.
-        """
-        token_ids, padding_mask = inputs["token_ids"], inputs["padding_mask"]
-        # Create and seed cache with a single forward pass.
-        hidden_states, cache = self._build_cache(token_ids)
-        # Compute the lengths of all user inputted tokens ids.
-        row_lengths = tf.reduce_sum(tf.cast(padding_mask, "int32"), axis=-1)
-        # Start at the first index that has no user inputted id.
-        index = tf.reduce_min(row_lengths)
-
-        def next(prompt, cache, index):
-            # The cache index is the index of our previous token.
-            cache_update_index = index - 1
-            batch_size = tf.shape(prompt)[0]
-            prompt = tf.slice(prompt, [0, cache_update_index], [batch_size, 1])
-            logits, hidden_states, cache = self.call_with_cache(
-                prompt,
-                cache,
-                cache_update_index,
+    def _cached_function(self):
+        function = getattr(self, "_gemma_jitted_cached_call", None)
+        if function is None:
+            function = jax.jit(
+                lambda token_ids, cache, index: self.call_with_cache(
+                    token_ids, cache, index
+                )
             )
-            return (
-                tf.squeeze(logits, axis=1),
-                tf.squeeze(hidden_states, axis=1),
-                cache,
-            )
+            self._gemma_jitted_cached_call = function
+        return function
 
-        token_ids = self._sampler(
-            next=next,
-            prompt=token_ids,
-            cache=cache,
-            index=index,
-            mask=padding_mask,
-            end_token_id=end_token_id,
-            hidden_states=hidden_states,
-            model=self,
-        )
-
-        # Compute an output padding mask with the token ids we updated.
-        if end_token_id is not None:
-            # Build a mask of `end_token_id` locations not in the original
-            # prompt (not in locations where `padding_mask` is True).
-            end_locations = tf.logical_and(
-                tf.equal(token_ids, end_token_id),
-                tf.logical_not(padding_mask),
-            )
-            end_locations = tf.cast(end_locations, tf.int32)
-            # Use cumsum to get ones in all locations after end_locations.
-            cumsum = tf.cast(tf.cumsum(end_locations, axis=-1), tf.int32)
-            overflow = cumsum - end_locations
-            # Our padding mask is the inverse of these overflow locations.
-            padding_mask = tf.logical_not(tf.cast(overflow, tf.bool))
+    def _sampler_options(self, seed):
+        options = {"temperature": 0.0, "top_k": None, "top_p": None, "seed": seed}
+        sampler = self.sampler
+        if isinstance(sampler, dict):
+            options.update(sampler)
+        elif sampler == "greedy":
+            pass
+        elif sampler == "top_k":
+            options.update(temperature=1.0, top_k=50)
+        elif sampler == "top_p":
+            options.update(temperature=1.0, top_p=0.9)
+        elif sampler == "random":
+            options.update(temperature=1.0)
+        elif callable(sampler):
+            options["callable"] = sampler
         else:
-            # Without early stopping, all locations will have been updated.
-            padding_mask = tf.ones_like(token_ids, dtype=tf.bool)
-        return {
-            "token_ids": token_ids,
-            "padding_mask": padding_mask,
-        }
+            raise ValueError(f"Unsupported Gemma sampler: {sampler!r}")
+        return options
+
+    @staticmethod
+    def _sample(logits, options, key):
+        if options.get("callable") is not None:
+            return int(options["callable"](logits, key))
+        temperature = options.get("temperature", 0.0)
+        if temperature is None or temperature <= 0:
+            return int(jnp.argmax(logits))
+        logits = jnp.asarray(logits, jnp.float32) / temperature
+        top_k = options.get("top_k")
+        if top_k is not None and top_k > 0:
+            threshold = jax.lax.top_k(logits, min(int(top_k), logits.shape[-1]))[0][-1]
+            logits = jnp.where(logits < threshold, -jnp.inf, logits)
+        top_p = options.get("top_p")
+        if top_p is not None and top_p < 1.0:
+            order = jnp.argsort(logits)[::-1]
+            sorted_logits = logits[order]
+            cumulative = jnp.cumsum(jax.nn.softmax(sorted_logits))
+            remove = cumulative > top_p
+            remove = jnp.concatenate([jnp.zeros(1, dtype=bool), remove[:-1]])
+            logits = logits.at[order].set(jnp.where(remove, -jnp.inf, sorted_logits))
+        return int(jax.random.categorical(key, logits))
+
+    def generate(self, inputs, max_length=None, end_token_id=None, seed=None):
+        """Generate with a JAX KV-cache loop; string decoding runs on the host."""
+        string_input = isinstance(inputs, (str, bytes)) or (
+            isinstance(inputs, (list, tuple))
+            and bool(inputs)
+            and all(isinstance(value, (str, bytes)) for value in inputs)
+        )
+        single_string = isinstance(inputs, (str, bytes))
+        if string_input:
+            if self.preprocessor is None:
+                raise ValueError("String generation requires a preprocessor")
+            max_length = max_length or self.preprocessor.sequence_length
+            inputs = self.preprocessor.generate_preprocess(
+                inputs, sequence_length=max_length
+            )
+        elif not isinstance(inputs, dict):
+            raise TypeError("generate expects strings or a token input dictionary")
+
+        token_ids = np.asarray(inputs["token_ids"], dtype=np.int32)
+        padding_mask = np.asarray(inputs["padding_mask"], dtype=bool)
+        if token_ids.ndim == 1:
+            token_ids = token_ids[None, :]
+            padding_mask = padding_mask[None, :]
+        if token_ids.shape != padding_mask.shape or token_ids.ndim != 2:
+            raise ValueError("token_ids and padding_mask must have equal rank-2 shapes")
+        max_length = max_length or token_ids.shape[1]
+        if max_length < 1:
+            raise ValueError("max_length must be positive")
+        if end_token_id is None and self.preprocessor is not None:
+            end_token_id = self.preprocessor.tokenizer.end_token_id
+
+        options = self._sampler_options(seed)
+        key = jax.random.PRNGKey(0 if seed is None else int(seed))
+        cached_call = self._cached_function()
+        output_ids = np.full(
+            (token_ids.shape[0], max_length),
+            self.preprocessor.tokenizer.pad_token_id if self.preprocessor else 0,
+            dtype=np.int32,
+        )
+        output_mask = np.zeros_like(output_ids, dtype=bool)
+
+        for batch_index, (row, mask) in enumerate(zip(token_ids, padding_mask)):
+            prompt = row[mask]
+            prompt_length = len(prompt)
+            if prompt_length < 1:
+                raise ValueError("Each generation prompt must contain a token")
+            if prompt_length > max_length:
+                raise ValueError("Prompt length exceeds max_length")
+            output_ids[batch_index, :prompt_length] = prompt
+            output_mask[batch_index, :prompt_length] = True
+            cache = jnp.zeros(
+                (
+                    1,
+                    self.backbone.num_layers,
+                    2,
+                    max_length,
+                    self.backbone.num_key_value_heads,
+                    self.backbone.head_dim,
+                ),
+                dtype=self.compute_dtype,
+            )
+            logits, _, cache = cached_call(
+                jnp.asarray(prompt[None, :]), cache, jnp.asarray(0, jnp.int32)
+            )
+            for index in range(prompt_length, max_length):
+                sample_key = jax.random.fold_in(
+                    key, batch_index * max_length + index
+                )
+                next_id = self._sample(logits[0, -1], options, sample_key)
+                output_ids[batch_index, index] = next_id
+                output_mask[batch_index, index] = True
+                if end_token_id is not None and next_id == end_token_id:
+                    break
+                if index + 1 < max_length:
+                    logits, _, cache = cached_call(
+                        jnp.asarray([[next_id]], dtype=jnp.int32),
+                        cache,
+                        jnp.asarray(index, dtype=jnp.int32),
+                    )
+
+        result = {"token_ids": output_ids, "padding_mask": output_mask}
+        if string_input:
+            text = self.preprocessor.generate_postprocess(result)
+            return text[0] if single_string else text
+        return result
+
+    def generate_step(self, inputs, end_token_id=None):
+        """Host-driven generation for an already packed batch."""
+        return self.generate(
+            inputs,
+            max_length=np.asarray(inputs["token_ids"]).shape[-1],
+            end_token_id=end_token_id,
+        )
 
     def score(
         self,
@@ -321,167 +236,38 @@ class GemmaCausalLM(GenerativeTask):
         layer_intercept_fn=None,
         target_ids=None,
     ):
-        """Score a generation represented by the provided token ids.
-
-        Args:
-            token_ids: A <int>[batch_size, num_tokens] tensor containing tokens
-                to score. Typically, this tensor captures the output from a call
-                to `GemmaCausalLM.generate()`, i.e., tokens for both the input
-                text and the model-generated text.
-            padding_mask: A <bool>[batch_size, num_tokens] tensor indicating the
-                tokens that should be preserved during generation. This is an
-                artifact required by the GemmaBackbone and isn't influential on
-                the computation of this function. If omitted, this function uses
-                `keras.ops.ones()` to create a tensor of the appropriate shape.
-            scoring_mode: The type of scores to return, either "logits" or
-                "loss", both will be per input token.
-            layer_intercept_fn: An optional function for augmenting activations
-                with additional computation, for example, as part of
-                interpretability research. This function will be passed the
-                activations as its first parameter and a numeric index
-                associated with that backbone layer. _This index _is not_ an
-                index into `self.backbone.layers`_. The index -1 accompanies the
-                embeddings returned by calling `self.backbone.token_embedding()`
-                on `token_ids` in the forward direction. All subsequent indexes
-                will be 0-based indices for the activations returned by each of
-                the Transformers layers in the backbone. This function must
-                return a <float>[batch_size, num_tokens, hidden_dims] tensor
-                that can be passed as an input to the next layer in the model.
-            target_ids: An <bool>[batch_size, num_tokens] tensor containing the
-                predicted tokens against which the loss should be computed. If a
-                span of tokens is provided (sequential truthy values along
-                axis=1 in the tensor), the loss will be computed as the
-                aggregate across those tokens.
-
-        Raises:
-            ValueError: If an unsupported scoring_mode is provided, or if the
-                target_ids are not provided when using ScoringMode.LOSS.
-
-        Returns:
-            The per-token scores as a tensor of size
-            <float>[batch_size, num_tokens, vocab_size] in "logits" mode, or
-            <float>[batch_size, num_tokens] in "loss" mode.
-
-        Examples:
-
-        Compute gradients between embeddings and loss scores with TensorFlow:
-        ```python
-        gemma_lm = keras_nlp.models.GemmaCausalLM.from_preset(
-            "gemma_2b_en"
-        )
-        generations = gemma_lm.generate(
-            ["This is a", "Where are you"],
-            max_length=30
-        )
-        preprocessed = gemma_lm.preprocessor.generate_preprocess(generations)
-        generation_ids = preprocessed["token_ids"]
-        padding_mask = preprocessed["padding_mask"]
-        target_ids = keras.ops.roll(generation_ids, shift=-1, axis=1)
-
-        embeddings = None
-        with tf.GradientTape(watch_accessed_variables=True) as tape:
-            def layer_intercept_fn(x, i):
-                if i == -1:
-                    nonlocal embeddings, tape
-                    embeddings = x
-                    tape.watch(embeddings)
-                return x
-
-            losses = gemma_lm.score(
-                token_ids=generation_ids,
-                padding_mask=padding_mask,
-                scoring_mode="loss",
-                layer_intercept_fn=layer_intercept_fn,
-                target_ids=target_ids,
-            )
-
-        grads = tape.gradient(losses, embeddings)
-        ```
-        """
         if scoring_mode not in ("logits", "loss"):
-            raise ValueError(
-                "Unsupported scoring_mode. Must be one of 'logits' or 'loss'."
-            )
-
+            raise ValueError("scoring_mode must be 'logits' or 'loss'")
         if scoring_mode == "loss" and target_ids is None:
-            raise ValueError(
-                "Cannot compute loss without targets. Please provide target "
-                "token ids via the target_ids parameter."
-            )
-
-        batch_shape = tf.shape(token_ids)[:2]
-        assert len(batch_shape) == 2
-
+            raise ValueError("target_ids are required when scoring_mode='loss'")
         if padding_mask is None:
-            padding_mask = tf.ones(shape=batch_shape)
-
+            padding_mask = keras.ops.ones(keras.ops.shape(token_ids), dtype="bool")
         if layer_intercept_fn is None:
-
-            def default_layer_intercept_fn(x, unused_i):
-                return x
-
-            layer_intercept_fn = default_layer_intercept_fn
-
-        token_embeddings = self.backbone.token_embedding(token_ids)
-        x = layer_intercept_fn(token_embeddings, -1)
-
-        x = token_embeddings * tf.cast(
-            tf.sqrt(self.backbone.hidden_dim), dtype=self.compute_dtype
-        )
+            layer_intercept_fn = lambda value, index: value
+        x = self.backbone.token_embedding(token_ids)
+        x = layer_intercept_fn(x, -1) * math.sqrt(self.backbone.hidden_dim)
         for i, transformer_layer in enumerate(self.backbone.transformer_layers):
             x = transformer_layer(x, padding_mask=padding_mask)
             x = layer_intercept_fn(x, i)
         x = self.backbone.layer_norm(x)
         logits = self.backbone.token_embedding(x, reverse=True)
-
         if scoring_mode == "logits":
             return logits
-
-        per_token_loss_fn = keras.losses.SparseCategoricalCrossentropy(
+        loss_fn = keras.losses.SparseCategoricalCrossentropy(
             from_logits=True, reduction="none"
         )
-        per_token_loss = per_token_loss_fn(target_ids, logits)
-        return per_token_loss
-    
-'''
+        return loss_fn(target_ids, logits)
+
     @classmethod
-    def from_preset(
-        cls,
-        preset,
-        load_weights=True,
-        **kwargs,
-    ):
-        """Instantiate Gemma model from preset architecture and weights.
-
-        Args:
-            preset: string. Must be one of "{{preset_names}}".
-            load_weights: bool. Whether to load pre-trained weights for the
-                model. If `False`, the model will be initialized with random
-                weights.
-
-        Returns:
-            A `keras_nlp.models.GemmaCausalLM` instance.
-        """
-        
-        config_overrides = {}
-
-        if "dtype" in kwargs:
-            config_overrides["dtype"] = kwargs.pop("dtype")
-        
-        backbone = load_from_preset(
+    def from_preset(cls, preset, load_weights=True, **kwargs):
+        backbone = cls.backbone_cls().from_preset(
             preset,
             load_weights=load_weights,
-            config_overrides=config_overrides,
+            **({"dtype": kwargs.pop("dtype")} if "dtype" in kwargs else {}),
         )
-
         if "preprocessor" in kwargs:
-                preprocessor = kwargs.pop("preprocessor")
+            preprocessor = kwargs.pop("preprocessor")
         else:
-            tokenizer = load_from_preset(
-                preset,
-                config_file="tokenizer.json",
-            )
-            preprocessor = cls.preprocessor_cls(tokenizer=tokenizer)
-            
+            tokenizer = GemmaTokenizer.from_preset(preset)
+            preprocessor = cls.preprocessor_cls()(tokenizer=tokenizer)
         return cls(backbone=backbone, preprocessor=preprocessor, **kwargs)
-'''

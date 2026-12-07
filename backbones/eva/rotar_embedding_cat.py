@@ -3,48 +3,36 @@
 # Copyright (c) 2024 edwardyehuang (https://github.com/edwardyehuang)
 # ====================================================================
 
-import tensorflow as tf
 import math
 
-from iseg.utils.version_utils import is_keras3
-from iseg.utils.keras3_utils import Keras3_Layer_Wrapper
+import keras
+
 
 def pixel_freq_bands(
     num_bands,
     max_freq=224,
     linear_bands=True,
-    dtype=tf.float32,
+    dtype="float32",
 ):
     if linear_bands:
-        bands = tf.linspace(
-            tf.constant(1.0, dtype=dtype), 
-            max_freq / 2, num_bands
-        )
+        bands = keras.ops.linspace(1.0, max_freq / 2, num_bands, dtype=dtype)
     else:
-        bands = tf.linspace(
-            tf.constant(0.0, dtype=dtype), 
-            tf.math.log(max_freq) / tf.math.log(2) - 1, 
-            num_bands
-        )
-        bands = tf.math.pow(2, bands)
-
-    bands *= tf.constant(math.pi, dtype=dtype)
-
-    return bands # [num_bands]
+        max_band = math.log(max_freq) / math.log(2) - 1
+        bands = keras.ops.linspace(0.0, max_band, num_bands, dtype=dtype)
+        bands = keras.ops.power(2.0, bands)
+    return bands * math.pi
 
 
 def freq_bands(
     num_bands,
-    temperature=10000.,
+    temperature=10000.0,
     step=2,
-    dtype=tf.float32,
+    dtype="float32",
 ):
-    rg = tf.range(num_bands, delta=step, dtype=dtype)
+    rg = keras.ops.arange(0, num_bands, step, dtype=dtype)
     bands = rg / num_bands
-    bands = temperature ** bands
-    bands = 1. / bands
-
-    return bands # [num_bands]
+    bands = keras.ops.power(temperature, bands)
+    return 1.0 / bands
 
 
 def build_fourier_pos_embed(
@@ -52,14 +40,13 @@ def build_fourier_pos_embed(
     bands=None,
     num_bands=64,
     max_res=224,
-    temperature=10000.,
+    temperature=10000.0,
     linear_bands=False,
     include_grid=False,
     in_pixels=True,
     ref_feat_shape=None,
-    dtype=tf.float32,
+    dtype="float32",
 ):
-    
     if bands is None:
         if in_pixels:
             bands = pixel_freq_bands(
@@ -76,48 +63,36 @@ def build_fourier_pos_embed(
                 dtype=dtype,
             )
 
-    one = tf.constant(1.0, dtype=dtype)
-
     if in_pixels:
-        t = [tf.linspace(-one, one, num=s) for s in feat_shape] # 
+        t = [keras.ops.linspace(-1.0, 1.0, num=size, dtype=dtype) for size in feat_shape]
     else:
-        t = [tf.cast(tf.range(s), dtype=dtype) for s in feat_shape]
+        t = [keras.ops.arange(size, dtype=dtype) for size in feat_shape]
 
     if ref_feat_shape is not None:
         t = [x / f * r for x, f, r in zip(t, feat_shape, ref_feat_shape)]
 
-    mesh = tf.meshgrid(*t, indexing="ij")  # [H, W],[H, W]
-    grid = tf.stack(mesh, axis=-1)  # [H, W, 2]
-    grid = tf.expand_dims(grid, axis=-1)  # [H, W, 2, 1] 
-
-    pos = grid * bands # [H, W, 2, num_bands]
-
-    pos_sin = tf.sin(pos)
-    pos_cos = tf.cos(pos)
+    mesh = keras.ops.meshgrid(*t, indexing="ij")
+    grid = keras.ops.stack(mesh, axis=-1)
+    grid = keras.ops.expand_dims(grid, axis=-1)
+    pos = grid * bands
+    pos_sin = keras.ops.sin(pos)
+    pos_cos = keras.ops.cos(pos)
 
     if include_grid:
         return grid, pos_sin, pos_cos
-
     return pos_sin, pos_cos
 
 
 def rot(inputs):
-
-    x = inputs
-
-    neg_x = -x[..., 1::2]
-    pos_x = x[..., ::2]
-
-    x = tf.stack([neg_x, pos_x], axis=-1)
-    x = tf.reshape(x, tf.shape(inputs))
-
-    return x
+    neg_x = -inputs[..., 1::2]
+    pos_x = inputs[..., ::2]
+    x = keras.ops.stack([neg_x, pos_x], axis=-1)
+    return keras.ops.reshape(x, keras.ops.shape(inputs))
 
 
-def apply_rot_embed_cat (x, emb):
-    emb = tf.cast(emb, x.dtype) # [HW, 8 * num_bands]
-    sin_emb, cos_emb = tf.split(emb, 2, axis=-1) # [HW, 8 * num_bands] -> [HW, 4 * num_bands], [HW, 4 * num_bands]
-
+def apply_rot_embed_cat(x, emb):
+    emb = keras.ops.cast(emb, x.dtype)
+    sin_emb, cos_emb = keras.ops.split(emb, 2, axis=-1)
     return x * cos_emb + rot(x) * sin_emb
 
 
@@ -130,9 +105,8 @@ def build_rotary_pos_embed(
     linear_bands=False,
     in_pixels=True,
     ref_feat_shape=None,
-    dtype=tf.float32,
+    dtype="float32",
 ):
-    
     sin_emb, cos_emb = build_fourier_pos_embed(
         feat_shape=feat_shape,
         bands=bands,
@@ -143,37 +117,32 @@ def build_rotary_pos_embed(
         in_pixels=in_pixels,
         ref_feat_shape=ref_feat_shape,
         dtype=dtype,
-    ) # [H, W, 2, num_bands], [H, W, 2, num_bands]
+    )
 
     num_spatial_filters = 1
+    for size in feat_shape:
+        num_spatial_filters *= size
 
-    for x in feat_shape:
-        num_spatial_filters *= x
-
-    sin_emb = tf.reshape(sin_emb, [num_spatial_filters, -1]) # [HW, 2 * num_bands]
-    sin_emb = tf.repeat(sin_emb, repeats=[2], axis=-1) # [HW, 4 * num_bands]
-
-    cos_emb = tf.reshape(cos_emb, [num_spatial_filters, -1]) # [HW, 2 * num_bands]
-    cos_emb = tf.repeat(cos_emb, repeats=[2], axis=-1) # [HW, 4 * num_bands]
-
+    sin_emb = keras.ops.reshape(sin_emb, [num_spatial_filters, -1])
+    sin_emb = keras.ops.repeat(sin_emb, repeats=2, axis=-1)
+    cos_emb = keras.ops.reshape(cos_emb, [num_spatial_filters, -1])
+    cos_emb = keras.ops.repeat(cos_emb, repeats=2, axis=-1)
     return sin_emb, cos_emb
 
 
-class RotaryEmbeddingCat (Keras3_Layer_Wrapper):
-
+class RotaryEmbeddingCat(keras.layers.Layer):
     def __init__(
         self,
         filters,
         max_res=224,
-        temperature=10000.,
+        temperature=10000.0,
         in_pixels=True,
         linear_bands=False,
         feat_shape=None,
         ref_feat_shape=None,
+        name=None,
     ):
-        
-        super().__init__()
-
+        super().__init__(name=name)
         self.filters = filters
         self.max_res = max_res
         self.temperature = temperature
@@ -181,32 +150,24 @@ class RotaryEmbeddingCat (Keras3_Layer_Wrapper):
         self.linear_bands = linear_bands
         self.feat_shape = feat_shape
         self.ref_feat_shape = ref_feat_shape
-
-        if is_keras3():
-            self._allow_non_tensor_positional_args = True
-
-
+        self._allow_non_tensor_positional_args = True
 
     def build(self, input_shape):
-        
         if self.feat_shape is None:
             if self.in_pixels:
-                bands = pixel_freq_bands(
+                self.bands = pixel_freq_bands(
                     num_bands=self.filters // 4,
                     max_freq=float(self.max_res),
                     linear_bands=self.linear_bands,
                 )
             else:
-                bands = freq_bands(
+                self.bands = freq_bands(
                     num_bands=self.filters // 4,
                     temperature=self.temperature,
                     step=1,
                 )
-            
-            self.bands = tf.identity(bands, name="bands")
             self.pos_embed = None
         else:
-            # cache full sin/cos embeddings if shape provided up front
             embeds = build_rotary_pos_embed(
                 feat_shape=self.feat_shape,
                 filters=self.filters,
@@ -215,15 +176,11 @@ class RotaryEmbeddingCat (Keras3_Layer_Wrapper):
                 in_pixels=self.in_pixels,
                 ref_feat_shape=self.ref_feat_shape,
             )
-
             self.bands = None
-            self.pos_embed = tf.concat(embeds, axis=-1, name="pos_embed") # [HW, 8 * num_bands]
-
-
+            self.pos_embed = keras.ops.concatenate(embeds, axis=-1)
         super().build(input_shape)
 
-    
-    def get_embed (self, shape=None):
+    def get_embed(self, shape=None):
         if self.bands is not None and shape is not None:
             embeds = build_rotary_pos_embed(
                 shape,
@@ -231,23 +188,10 @@ class RotaryEmbeddingCat (Keras3_Layer_Wrapper):
                 in_pixels=self.in_pixels,
                 ref_feat_shape=self.ref_feat_shape,
             )
-
-            return tf.concat(embeds, axis=-1, name="pos_embed") # [HW, 8 * num_bands]
-        elif self.pos_embed is not None:
+            return keras.ops.concatenate(embeds, axis=-1)
+        if self.pos_embed is not None:
             return self.pos_embed
-        else:
-            raise ValueError("get_embed() requires pre-computed pos_embed or valid shape w/ pre-computed bands")
-        
+        raise ValueError("get_embed() requires pre-computed pos_embed or valid shape w/ pre-computed bands")
 
-    def call (self, inputs):
-
-        spatial_size = inputs
-
-        pos_embed = self.get_embed(spatial_size)
-
-        return pos_embed
-
-
-        
-    
-        
+    def call(self, inputs):
+        return self.get_embed(inputs)

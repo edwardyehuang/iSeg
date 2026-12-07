@@ -1,28 +1,19 @@
-"""Converts the extracted numpy weights into the Keras minimind3 model and
-saves them with `model.save_weights` (.h5).
-
-Run this in the `tf215` conda environment:
-
-    python iseg/nlp/minimind3/tools/convert_weights.py
-"""
+"""Convert extracted NumPy weights to a Keras 3 MiniMind-3 checkpoint."""
 
 import argparse
 
 import numpy as np
-import tensorflow as tf
 
 from iseg.nlp.minimind3.minimind3_config import MiniMind3Config
 from iseg.nlp.minimind3.minimind3_model import MiniMind3Model
 
 DEFAULT_INPUT = "/home/edwardyehuang/weights/minimind3_numpy.npz"
-DEFAULT_OUTPUT = "/home/edwardyehuang/weights/minimind3.h5"
+DEFAULT_OUTPUT = "/home/edwardyehuang/weights/minimind3.weights.h5"
 
 
 def assign(variable, value, transpose=False, name=""):
     value = np.asarray(value, dtype=np.float32)
     if transpose:
-        # torch Linear stores [out_features, in_features];
-        # keras Dense kernel stores [in_features, out_features].
         value = value.T
     if tuple(variable.shape) != tuple(value.shape):
         raise ValueError(
@@ -32,14 +23,13 @@ def assign(variable, value, transpose=False, name=""):
     variable.assign(value)
 
 
-def convert(npz_path, output_path):
-    weights = dict(np.load(npz_path))
+def convert(npz_path, output_path, config=None):
+    with np.load(npz_path, allow_pickle=False) as archive:
+        weights = dict(archive)
     print(f"Loaded {len(weights)} numpy tensors from {npz_path}")
 
-    config = MiniMind3Config()
-    model = MiniMind3Model(config)
-    model.build_model()
-
+    config = config or MiniMind3Config()
+    model = MiniMind3Model(config).build_model()
     consumed = set()
 
     def take(key):
@@ -51,7 +41,6 @@ def convert(npz_path, output_path):
         take("model.embed_tokens.weight"),
         name="embed_tokens",
     )
-
     for i, block in enumerate(model.blocks):
         prefix = f"model.layers.{i}"
         attn = block.self_attn
@@ -66,20 +55,18 @@ def convert(npz_path, output_path):
         assign(block.mlp.gate_proj.kernel, take(f"{prefix}.mlp.gate_proj.weight"), transpose=True, name=f"{prefix}.gate_proj")
         assign(block.mlp.up_proj.kernel, take(f"{prefix}.mlp.up_proj.weight"), transpose=True, name=f"{prefix}.up_proj")
         assign(block.mlp.down_proj.kernel, take(f"{prefix}.mlp.down_proj.weight"), transpose=True, name=f"{prefix}.down_proj")
-
     assign(model.norm.scale_weight, take("model.norm.weight"), name="model.norm")
 
-    leftover = set(weights.keys()) - consumed
-    # lm_head is tied to the embedding in the original checkpoint, so it is
-    # expected to be absent from the safetensors file.
-    assert not leftover, f"Unconverted weights left in npz: {leftover}"
+    leftover = set(weights) - consumed
+    if leftover:
+        raise ValueError(f"Unconverted weights left in npz: {sorted(leftover)}")
 
-    # Sanity check: forward pass on a dummy token.
-    logits, _ = model(tf.constant([[1, 2]], dtype=tf.int32))
-    print(f"Sanity forward: logits shape {logits.shape}, "
-          f"mean {float(tf.reduce_mean(logits)):.4f}, "
-          f"std {float(tf.math.reduce_std(logits)):.4f}")
-
+    logits, _ = model(np.asarray([[1, 2]], dtype=np.int32))
+    logits = np.asarray(logits)
+    print(
+        f"Sanity forward: logits shape {logits.shape}, "
+        f"mean {logits.mean():.4f}, std {logits.std():.4f}"
+    )
     model.save_weights(output_path)
     print(f"Saved Keras weights to {output_path}")
 

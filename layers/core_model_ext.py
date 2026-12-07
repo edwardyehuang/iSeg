@@ -3,7 +3,7 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import tensorflow as tf
+import keras
 
 import iseg.static_strings as ss
 
@@ -127,145 +127,101 @@ class SegManaged(SegFoundation):
         )
 
         if not self.use_custom_logits:
-
             logits_conv_name = "logits_conv"
-
             if logits_conv_postfix is not None:
                 logits_conv_name = f"{logits_conv_name}_{logits_conv_postfix}"
-
-            self.logits_conv = tf.keras.layers.Conv2D(self.num_class, (1, 1), name=_N(f"{self.name}/{logits_conv_name}"))
-            self.aux_logits_convs = self.build_aux_logits_conv(self.num_aux_loss, self.aux_metric_names)
+            self.logits_conv = keras.layers.Conv2D(
+                self.num_class,
+                (1, 1),
+                name=_N(f"{self.name}/{logits_conv_name}"),
+            )
+            self.aux_logits_convs = self.build_aux_logits_conv(
+                self.num_aux_loss, self.aux_metric_names
+            )
 
         self.layers_for_multi_optimizers = None
-
         self.dict_inputs_image_key = dict_inputs_image_key
         self.dict_inputs_label_key = dict_inputs_label_key
         self.backbone_outputs_dict_key = backbone_outputs_dict_key
-        self.backbone_outputs_dict_flatten_endpoints = backbone_outputs_dict_flatten_endpoints
+        self.backbone_outputs_dict_flatten_endpoints = (
+            backbone_outputs_dict_flatten_endpoints
+        )
         self.head_results_direct_output = head_results_direct_output
         self.head_inputs_always_dict = head_inputs_always_dict
-
         self.use_dict_outputs = use_dict_outputs
 
-
-    def build_aux_logits_conv (self, num_aux_loss, aux_metric_names=None):
-
+    def build_aux_logits_conv(self, num_aux_loss, aux_metric_names=None):
         aux_logits_convs = []
-
         for i in range(num_aux_loss):
-
             prefix = "aux" if aux_metric_names is None else aux_metric_names[i]
-
-            aux_logits_conv = tf.keras.layers.Conv2D(
-                self.num_class, (1, 1), name=_N(f"{self.name}/{prefix}_logits_conv_{i}")
+            aux_logits_convs.append(
+                keras.layers.Conv2D(
+                    self.num_class,
+                    (1, 1),
+                    name=_N(f"{self.name}/{prefix}_logits_conv_{i}"),
+                )
             )
-            aux_logits_convs.append(aux_logits_conv)
-
-
         return aux_logits_convs
-    
 
-    def compute_backbone_results (self, backbone_inputs, training=None):
-
+    def compute_backbone_results(self, backbone_inputs, training=None):
         if self.backbone_force_eval_mode:
             training = False
-
         return self.backbone(backbone_inputs, training=training)
-        
 
-    def compute_head_results (self, head_inputs, training=None):
-
-        #  replace None in head_inputs with 0
+    def compute_head_results(self, head_inputs, training=None):
         if not isinstance(head_inputs, dict):
-            for i in range(len(head_inputs)):
-                if head_inputs[i] is None:
-                    head_inputs[i] = tf.zeros_like((), dtype=tf.float32)
+            if not isinstance(head_inputs, list):
+                head_inputs = list(head_inputs) if isinstance(head_inputs, tuple) else [head_inputs]
+            head_inputs = [
+                keras.ops.zeros((), dtype="float32") if x is None else x
+                for x in head_inputs
+            ]
 
         head_results = self.head(head_inputs, training=training)
-
         if isinstance(head_results, tuple):
             head_results = list(head_results)
-
         if not isinstance(head_results, list):
             head_results = [head_results]
-
-        # assert len(head_results) == self.num_aux_loss + 1
-
         return head_results
 
-
     def compute_logits_results(self, logits_inputs):
-        
-        if not self.use_custom_logits:
-            logits_list = [self.logits_conv(logits_inputs[0])]
+        if self.use_custom_logits:
+            return logits_inputs
 
-            # Num of logits may < num of aux loss
-            for i in range(len(self.aux_logits_convs)):
-                logits_list += [self.aux_logits_convs[i](logits_inputs[i + 1])]
-        else:
-            logits_list = logits_inputs
-
+        logits_list = [self.logits_conv(logits_inputs[0])]
+        for i, conv in enumerate(self.aux_logits_convs):
+            logits_list.append(conv(logits_inputs[i + 1]))
         return logits_list
 
-
     def compute_logits_upsample(self, logits_list, inputs_size):
-
         if self.logits_upsample_masks is None:
-            y = [self.upsample_single_logits(logits, inputs_size) for logits in logits_list]
-        else:
-            assert len(self.logits_upsample_masks) == len(logits_list)
-            y = []
+            return [
+                self.upsample_single_logits(logits, inputs_size)
+                for logits in logits_list
+            ]
 
-            for i in range(len(logits_list)):
-                logits = logits_list[i]
-                if self.logits_upsample_masks[i]:                 
-                    logits = self.upsample_single_logits(logits, inputs_size)
+        assert len(self.logits_upsample_masks) == len(logits_list)
+        results = []
+        for logits, should_upsample in zip(logits_list, self.logits_upsample_masks):
+            if should_upsample:
+                logits = self.upsample_single_logits(logits, inputs_size)
+            results.append(logits)
+        return results
 
-                y += [logits]
+    def upsample_single_logits(self, logits, target_size):
+        dtype_name = getattr(logits.dtype, "name", str(logits.dtype))
+        method = "nearest" if dtype_name == "int32" else "bilinear"
+        return resize_image(logits, target_size, method=method)
 
-        return y
-    
-
-    def upsample_single_logits (self, logits, target_size):
-
-        resize_method = "bilinear"
-                    
-        if logits.dtype is tf.int32:
-            resize_method = "nearest"
-
-        logits = resize_image(logits, target_size, method=resize_method)
-
-        return logits
-
-
-    def compute_final_results (self, logits_list):
-
-        results_list = []
-
-        for logits in logits_list:
-            
-            if tf.is_tensor(logits):
-                logits = tf.cast(logits, tf.float32)
-            elif isinstance(logits, list):
-                logits = [tf.cast(l, tf.float32) for l in logits]
-
-            results_list.append(logits)
-
-
-        if isinstance(results_list, list) and is_keras3():
-            _y = results_list
-            results_dict = dict()
-
-            for i in range(len(results_list)):
-                output_name = self._index_to_output_key(i)
-
-                if tf.is_tensor(results_list[i]):
-                    results_list[i] = tf.identity(results_list[i], name=output_name)
-
-                results_dict[output_name] = results_list[i]
-
-        else:
-            return results_list
+    def compute_final_results(self, logits_list):
+        results_dict = {}
+        for i, logits in enumerate(logits_list):
+            if isinstance(logits, list):
+                logits = [keras.ops.cast(x, "float32") for x in logits]
+            else:
+                logits = keras.ops.cast(logits, "float32")
+            results_dict[self._index_to_output_key(i)] = logits
+        return results_dict
     
 
 
@@ -274,12 +230,9 @@ class SegManaged(SegFoundation):
         return self._call_internal(inputs, training=training)
     
 
-    @tf.autograph.experimental.do_not_convert
     def _call_internal(self, inputs, training=None):
-
         x = inputs
         label = None
-
         is_dict_inputs = isinstance(x, dict)
 
         if self.label_as_inputs:
@@ -287,11 +240,10 @@ class SegManaged(SegFoundation):
                 x, label = x
             else:
                 inputs_dict = x.copy()
-                x = inputs_dict[self.dict_inputs_image_key]
-                del inputs_dict[self.dict_inputs_image_key]
+                x = inputs_dict.pop(self.dict_inputs_image_key)
                 label = inputs_dict
 
-        image_tensor = tf.identity(x, name="image_tensor")
+        image_tensor = x
         inputs_size = get_tensor_shape(image_tensor, return_list=True)[1:3]
 
         if is_dict_inputs:
@@ -356,7 +308,7 @@ class SegManaged(SegFoundation):
 
         logits_list = self.compute_final_results(logits_list)
 
-        if self.use_dict_outputs:
+        if self.use_dict_outputs and not isinstance(logits_list, dict):
             logits_list = self.map_results_to_dict(logits_list)
 
         return logits_list

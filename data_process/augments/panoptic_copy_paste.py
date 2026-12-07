@@ -49,7 +49,7 @@
 import tensorflow as tf
 
 from iseg.data_process.augments.data_augment_base import DataAugmentationBase, random_execute_helper
-from iseg.utils.common import resize_image
+from iseg.data_process.tf_image_utils import resize_image
 
 # Option semantics mirrored from deeplab2 sample_generator._get_panoptic_copy_paste.
 OPTION_NONE = "none"

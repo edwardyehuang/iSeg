@@ -6,10 +6,7 @@
 import numpy as np
 
 import tensorflow as tf
-import keras
 import iseg.data_process.utils as dataprocess
-
-from iseg.utils.keras3_utils import is_keras3
 
 from iseg.data_process.augments.data_augment_base import DataAugmentationBase
 

@@ -1,3 +1,5 @@
+"""TensorFlow input normalization for tf.data and TF input stages."""
+
 import tensorflow as tf
 import keras
 
@@ -30,7 +32,7 @@ def keras_norm_preprocess(
     variance = [s ** 2 for s in std]
 
     x = (x - mean) / tf.maximum(
-        tf.sqrt(variance), keras.backend.epsilon()
+        tf.sqrt(variance), keras.config.epsilon()
     )
 
     return tf.cast(x, dtype=inputs.dtype)
@@ -53,7 +55,7 @@ def keras_norm_preprocess_invert(
     variance = [s ** 2 for s in std]
 
     x = mean + (
-        x * tf.maximum(tf.sqrt(variance), keras.backend.epsilon())
+        x * tf.maximum(tf.sqrt(variance), keras.config.epsilon())
     )
     
     if scale:

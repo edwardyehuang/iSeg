@@ -1,14 +1,13 @@
-import tensorflow as tf
+import keras
 
 from iseg.layers.normalizations import normalization
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
 
 BN_EPSILON = 1.001e-5
 
-DEFAULT_CONV_FUNC = tf.keras.layers.Conv2D
+DEFAULT_CONV_FUNC = keras.layers.Conv2D
 
 
-class BlockType2Small(Keras3_Model_Wrapper):
+class BlockType2Small(keras.Model):
     def __init__(
         self,
         filters,
@@ -42,19 +41,25 @@ class BlockType2Small(Keras3_Model_Wrapper):
         self.conv2_bn = normalization(epsilon=BN_EPSILON, method=norm_method, name=name + "_2_bn")
 
 
-    def build (self, input_shape):
+    def build(self, input_shape):
 
         if input_shape[-1] == self.filters:
             self.conv_shortcut = False
 
         if self.conv_shortcut:
             self.shortcut_conv = self.conv_func(
-                self.filters, 
-                kernel_size=1, 
-                use_bias=self.use_bias, 
-                name=self.name + "_0_conv"
+                self.filters,
+                kernel_size=1,
+                use_bias=self.use_bias,
+                name=self.name + "_0_conv",
             )
-            self.shortcut_bn = normalization(epsilon=BN_EPSILON, method=self.norm_method, name=self.name + "_0_bn")
+            self.shortcut_bn = normalization(
+                epsilon=BN_EPSILON,
+                method=self.norm_method,
+                name=self.name + "_0_bn",
+            )
+
+        super().build(input_shape)
 
     @property
     def strides(self):
@@ -91,20 +96,20 @@ class BlockType2Small(Keras3_Model_Wrapper):
 
         if self.strides > 1:
             if "avg" in self.downsample_method:
-                shortcut = tf.nn.avg_pool2d(shortcut, self.conv1_conv.strides, self.conv1_conv.strides, "SAME")
+                shortcut = keras.ops.average_pool(shortcut, self.conv1_conv.strides, self.conv1_conv.strides, "same")
             elif "max" in self.downsample_method:
-                shortcut = tf.nn.max_pool2d(shortcut, self.conv1_conv.strides, self.conv1_conv.strides, "SAME")
+                shortcut = keras.ops.max_pool(shortcut, self.conv1_conv.strides, self.conv1_conv.strides, "same")
             else:
                 raise ValueError("Only max or avg are supported")
 
         x = self.conv1_conv(inputs)
         x = self.conv1_bn(x, training=training)
-        x = tf.nn.relu(x)
+        x = keras.activations.relu(x)
 
         x = self.conv2_conv(x, training=training)
         x = self.conv2_bn(x, training=training)
 
-        x = tf.add(shortcut, x)
-        x = tf.nn.relu(x)
+        x = keras.ops.add(shortcut, x)
+        x = keras.activations.relu(x)
 
         return x

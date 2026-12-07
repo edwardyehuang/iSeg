@@ -6,17 +6,18 @@
 # This code is motified from https://github.com/keras-team/keras/blob/master/keras/applications/xception.py
 # The modification is refer to https://github.com/tensorflow/models/blob/master/research/deeplab/core/xception.py
 
-import tensorflow as tf
+import keras
+
 from iseg.layers.normalizations import normalization
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
+from iseg.utils.slash_utils import replace_slash as _N
 
 
-class XceptionDepthWiseConv(Keras3_Model_Wrapper):
+class XceptionDepthWiseConv(keras.Model):
     def __init__(
         self, block_index, conv_index, filters, strides=(1, 1), activation=False, weight_decay=0.0, momentun=0.9
     ):
 
-        super(XceptionDepthWiseConv, self).__init__(name="XceptionDepthWiseConv")
+        super().__init__(name="XceptionDepthWiseConv")
 
         block_index = str(block_index)
         conv_index = str(conv_index)
@@ -28,7 +29,7 @@ class XceptionDepthWiseConv(Keras3_Model_Wrapper):
         depthwise_conv_name = prefix + "_depthwise"
         depthwise_bn_name = depthwise_conv_name + "_BN"
 
-        self.depthwise_conv = tf.keras.layers.DepthwiseConv2D(
+        self.depthwise_conv = keras.layers.DepthwiseConv2D(
             (3, 3), strides=strides, padding="same", use_bias=False, name=depthwise_conv_name
         )
         self.depthwise_bn = normalization(name=depthwise_bn_name)
@@ -36,7 +37,7 @@ class XceptionDepthWiseConv(Keras3_Model_Wrapper):
         pointwise_conv_name = prefix + "_pointwise"
         pointwise_bn_name = pointwise_conv_name + "_BN"
 
-        self.pointwise_conv = tf.keras.layers.Conv2D(
+        self.pointwise_conv = keras.layers.Conv2D(
             filters, (1, 1), padding="same", use_bias=False, name=pointwise_conv_name
         )
         self.pointwise_bn = normalization(name=pointwise_bn_name)
@@ -46,19 +47,19 @@ class XceptionDepthWiseConv(Keras3_Model_Wrapper):
         x = inputs
 
         if not self.activation:
-            x = tf.nn.relu(x)
+            x = keras.activations.relu(x)
 
         x = self.depthwise_conv(x)
         x = self.depthwise_bn(x, training=training)
 
         if self.activation:
-            x = tf.nn.relu(x)
+            x = keras.activations.relu(x)
 
         x = self.pointwise_conv(x)
         x = self.pointwise_bn(x, training=training)
 
         if self.activation:
-            x = tf.nn.relu(x)
+            x = keras.activations.relu(x)
 
         return x
 
@@ -79,10 +80,10 @@ class XceptionDepthWiseConv(Keras3_Model_Wrapper):
         self.depthwise_conv.dilation_rate = value
 
 
-class XceptionBlock(Keras3_Model_Wrapper):
+class XceptionBlock(keras.Model):
     def __init__(self, block_index, filters_list, strides, skip_connection=0, activation=False):
 
-        super(XceptionBlock, self).__init__(name="XceptionBlock")
+        super().__init__(name="XceptionBlock")
 
         length = len(filters_list)
 
@@ -103,7 +104,7 @@ class XceptionBlock(Keras3_Model_Wrapper):
 
             shortcut_name = "block" + str(block_index) + "_shortcut"
 
-            self.shortcut = tf.keras.layers.Conv2D(
+            self.shortcut = keras.layers.Conv2D(
                 filters_list[-1], (1, 1), strides=strides, padding="same", use_bias=False, name=shortcut_name
             )
             self.shortcut_bn = normalization(name=shortcut_name + "_BN")
@@ -112,19 +113,16 @@ class XceptionBlock(Keras3_Model_Wrapper):
 
         x = inputs
 
-        for i in range(len(self.convs)):
-            x = self.convs[i](x, training=training)
-
-            if i == 1:
-                skip_result = x
+        for conv in self.convs:
+            x = conv(x, training=training)
 
         if self.skip_connection == 1:
-            x = x + inputs
+            x = x + keras.ops.cast(inputs, x.dtype)
         elif self.skip_connection == 2:
             shortcut_result = self.shortcut(inputs)
             shortcut_result = self.shortcut_bn(shortcut_result, training=training)
 
-            x = x + shortcut_result
+            x = x + keras.ops.cast(shortcut_result, x.dtype)
 
         return x
 
@@ -156,21 +154,19 @@ class XceptionBlock(Keras3_Model_Wrapper):
             self.shortcut.dilation_rate = value
 
 
-class Xception(Keras3_Model_Wrapper):
+class Xception(keras.Model):
     def __init__(self, return_endpoints=False, name=None):
 
-        super(Xception, self).__init__(name=name)
+        super().__init__(name=_N(name))
 
         self._xception_blocks = []
 
-        # Block 1
-
-        self.block1_conv1 = tf.keras.layers.Conv2D(
+        self.block1_conv1 = keras.layers.Conv2D(
             32, (3, 3), strides=(2, 2), padding="same", use_bias=False, name="block1_conv1"
         )
         self.block1_conv1_bn = normalization(name="block1_conv1_BN")
 
-        self.block1_conv2 = tf.keras.layers.Conv2D(64, (3, 3), padding="same", use_bias=False, name="block1_conv2")
+        self.block1_conv2 = keras.layers.Conv2D(64, (3, 3), padding="same", use_bias=False, name="block1_conv2")
         self.block1_conv2_bn = normalization(name="block1_conv2_BN")
 
         self.return_endpoints = return_endpoints
@@ -181,22 +177,21 @@ class Xception(Keras3_Model_Wrapper):
 
         x = self.block1_conv1(inputs)
         x = self.block1_conv1_bn(x, training=training)
-        x = tf.nn.relu(x)
+        x = keras.activations.relu(x)
 
         endpoints += [x]
 
         x = self.block1_conv2(x)
         x = self.block1_conv2_bn(x, training=training)
-        x = tf.nn.relu(x)
+        x = keras.activations.relu(x)
 
-        for i in range(len(self._xception_blocks)):
+        for block in self._xception_blocks:
 
-            if self._xception_blocks[i].strides[0] > 1:
+            if block.strides[0] > 1:
                 endpoints += [x]
 
-            x = self._xception_blocks[i](x, training=training)
+            x = block(x, training=training)
 
-        # assert endpoints[-1] != x
         endpoints += [x]
 
         if self.return_endpoints:
@@ -227,12 +222,12 @@ def xception65(return_endpoints=False):
 
     model = Xception(return_endpoints=return_endpoints)
 
-    model.add_xception_block([128, 128, 128], strides=2, skip_connection=2)  # Block2
-    model.add_xception_block([256, 256, 256], strides=2, skip_connection=2)  # Block3
-    model.add_xception_block([728, 728, 728], strides=2, skip_connection=2)  # Block4
-    model.add_xception_block([728, 728, 728], strides=1, skip_connection=1, repeat=16)  # Block5
-    model.add_xception_block([728, 1024, 1024], strides=2, skip_connection=2)  # Block 2nd last
-    model.add_xception_block([1536, 1536, 2048], strides=1, skip_connection=0, activation=True)  # Block last
+    model.add_xception_block([128, 128, 128], strides=2, skip_connection=2)
+    model.add_xception_block([256, 256, 256], strides=2, skip_connection=2)
+    model.add_xception_block([728, 728, 728], strides=2, skip_connection=2)
+    model.add_xception_block([728, 728, 728], strides=1, skip_connection=1, repeat=16)
+    model.add_xception_block([728, 1024, 1024], strides=2, skip_connection=2)
+    model.add_xception_block([1536, 1536, 2048], strides=1, skip_connection=0, activation=True)
 
     return model
 

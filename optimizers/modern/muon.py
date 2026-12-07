@@ -1,26 +1,20 @@
-from distutils.version import LooseVersion
-import tensorflow as tf
+import jax
+import keras
 
-from iseg.utils.op_utils import replace_nan
-
-if LooseVersion(tf.version.VERSION) < LooseVersion("2.14.0"):
-    _OPTIMIZER = tf.keras.optimizers.Optimizer
-else:
-    _OPTIMIZER = tf.keras.optimizers.Optimizer
+from iseg.optimizers.common import learning_rate_for_variable, replace_nan_gradients
 
 
 def _matrix_transpose(x):
-    """Transpose the last two dimensions of a tensor."""
     ndim = len(x.shape)
-    perm = list(range(ndim - 2)) + [ndim - 1, ndim - 2]
-    return tf.transpose(x, perm=perm)
+    axes = list(range(ndim - 2)) + [ndim - 1, ndim - 2]
+    return keras.ops.transpose(x, axes=axes)
+
+
+def _matmul(lhs, rhs):
+    return jax.lax.dot(lhs, rhs, precision=jax.lax.Precision.HIGHEST)
 
 
 def zeropower_via_newtonschulz5(G, steps=5):
-    """
-    Newton-Schulz iteration to compute the zeroth power / orthogonalization of G.
-    Coefficients selected to maximize the slope at zero (Keller Jordan's values).
-    """
     a, b, c = (3.4445, -4.7750, 2.0315)
     X = G
     transpose = False
@@ -28,38 +22,34 @@ def zeropower_via_newtonschulz5(G, steps=5):
         X = _matrix_transpose(X)
         transpose = True
     X = X / (
-        tf.sqrt(tf.reduce_sum(tf.square(X), axis=(-2, -1), keepdims=True)) + 1e-7
+        keras.ops.sqrt(
+            keras.ops.sum(keras.ops.square(X), axis=(-2, -1), keepdims=True)
+        )
+        + 1e-7
     )
     for _ in range(steps):
-        A = X @ _matrix_transpose(X)
-        B = b * A + c * (A @ A)
-        X = a * X + B @ X
+        A = _matmul(X, _matrix_transpose(X))
+        B = b * A + c * _matmul(A, A)
+        X = a * X + _matmul(B, X)
     if transpose:
         X = _matrix_transpose(X)
     return X
 
 
-class Muon_EXT(_OPTIMIZER):
-    """
-    Muon - MomentUm Orthogonalized by Newton-schulz
+def _serialize_learning_rate(value):
+    if isinstance(value, keras.optimizers.schedules.LearningRateSchedule):
+        return keras.optimizers.schedules.serialize(value)
+    return value
 
-    This implementation follows Keller Jordan's Muon optimizer.
-    - Parameters with ndim >= 2 are updated via Muon (SGD-momentum + orthogonalization).
-    - Parameters with ndim < 2 fall back to AdamW.
 
-    Hyperparameters:
-      lr: Muon learning rate (default 0.02).
-      weight_decay: Muon weight decay (default 0.0).
-      momentum: Muon momentum (default 0.95).
-      nesterov: Use Nesterov momentum for Muon (default True).
-      ns_steps: Newton-Schulz iteration steps (default 5).
-      adamw_lr: Fallback AdamW learning rate (default 3e-4).
-      adamw_beta_1: Fallback AdamW beta1 (default 0.9).
-      adamw_beta_2: Fallback AdamW beta2 (default 0.95).
-      adamw_weight_decay: Fallback AdamW weight decay (default 0.01).
-      adamw_epsilon: Fallback AdamW epsilon (default 1e-8).
-    """
+def _deserialize_learning_rate(value):
+    if isinstance(value, dict):
+        return keras.optimizers.schedules.deserialize(value)
+    return value
 
+
+@keras.saving.register_keras_serializable(package="iseg")
+class Muon_EXT(keras.optimizers.Optimizer):
     def __init__(
         self,
         lr=0.02,
@@ -74,16 +64,19 @@ class Muon_EXT(_OPTIMIZER):
         adamw_epsilon=1e-8,
         clipnorm=None,
         clipvalue=None,
+        global_clipnorm=None,
         name="Muon_EXT",
         **kwargs,
     ):
         super().__init__(
-            name=name,
+            learning_rate=lr,
+            weight_decay=weight_decay,
             clipnorm=clipnorm,
             clipvalue=clipvalue,
+            global_clipnorm=global_clipnorm,
+            name=name,
             **kwargs,
         )
-        self._learning_rate = self._build_learning_rate(lr)
         self.lr = lr
         self.weight_decay = weight_decay
         self.momentum = momentum
@@ -95,171 +88,132 @@ class Muon_EXT(_OPTIMIZER):
         self.adamw_weight_decay = adamw_weight_decay
         self.adamw_epsilon = adamw_epsilon
 
-    def build(self, var_list):
-        super().build(var_list)
-        if hasattr(self, "_muon_momentums_dict"):
+    def build(self, variables):
+        super().build(variables)
+        if hasattr(self, "_muon_momentums"):
             return
-
-        self._muon_momentums_dict = {}
-        self._adamw_momentums_dict = {}
-        self._adamw_velocities_dict = {}
-        self._use_muon_dict = {}
-
-        for var in var_list:
-            var_key = self._var_key(var)
-            if len(var.shape) >= 2:
-                self._muon_momentums_dict[var_key] = (
-                    self.add_variable_from_reference(var, "muon_momentum")
+        self._muon_momentums = [None] * len(variables)
+        self._adamw_momentums = [None] * len(variables)
+        self._adamw_velocities = [None] * len(variables)
+        self._is_muon = []
+        for index, variable in enumerate(variables):
+            if len(variable.shape) >= 2:
+                self._muon_momentums[index] = self.add_variable_from_reference(
+                    variable, "muon_momentum"
                 )
-                self._use_muon_dict[var_key] = True
+                self._is_muon.append(True)
             else:
-                self._adamw_momentums_dict[var_key] = (
-                    self.add_variable_from_reference(var, "adamw_momentum")
+                self._adamw_momentums[index] = self.add_variable_from_reference(
+                    variable, "adamw_momentum"
                 )
-                self._adamw_velocities_dict[var_key] = (
-                    self.add_variable_from_reference(var, "adamw_velocity")
+                self._adamw_velocities[index] = self.add_variable_from_reference(
+                    variable, "adamw_velocity"
                 )
-                self._use_muon_dict[var_key] = False
+                self._is_muon.append(False)
 
-    def update_step(self, gradient, variable):
-        var_key = self._var_key(variable)
-        if self._use_muon_dict[var_key]:
-            self._muon_update_step(gradient, variable, var_key)
+    def update_step(self, gradient, variable, learning_rate):
+        index = self._get_variable_index(variable)
+        if self._is_muon[index]:
+            self._muon_update_step(gradient, variable, learning_rate, index)
         else:
-            self._adamw_update_step(gradient, variable, var_key)
+            self._adamw_update_step(gradient, variable, learning_rate, index)
 
-    def _muon_update_step(self, gradient, variable, var_key):
-        lr = tf.cast(self.learning_rate, variable.dtype)
-        if hasattr(variable, "lr_multiplier"):
-            lr = lr * variable.lr_multiplier
+    def _muon_update_step(self, gradient, variable, learning_rate, index):
+        lr = learning_rate_for_variable(learning_rate, variable)
+        gradient = keras.ops.cast(gradient, variable.dtype)
+        momentum = keras.ops.cast(self.momentum, variable.dtype)
+        m = self._muon_momentums[index]
 
-        momentum = tf.cast(self.momentum, variable.dtype)
-        m = self._muon_momentums_dict[var_key]
-
-        if isinstance(gradient, tf.IndexedSlices):
-            gradient = tf.scatter_nd(
-                tf.expand_dims(gradient.indices, axis=-1),
-                gradient.values,
-                tf.shape(variable),
-            )
-        gradient = tf.cast(gradient, variable.dtype)
-
-        m.assign_add((gradient - m) * (1 - momentum))
-
+        self.assign(m, m + (gradient - m) * (1.0 - momentum))
         if self.nesterov:
             update = gradient + momentum * (m - gradient)
         else:
             update = m
 
-        original_shape = tf.shape(update)
+        original_shape = keras.ops.shape(update)
         rank = len(update.shape)
         if rank > 2:
-            update = tf.reshape(update, [-1, update.shape[-1]])
+            update = keras.ops.reshape(update, [-1, update.shape[-1]])
 
         update = zeropower_via_newtonschulz5(update, steps=self.ns_steps)
-
-        rows = tf.cast(tf.shape(update)[-2], update.dtype)
-        cols = tf.cast(tf.shape(update)[-1], update.dtype)
-        scale = tf.sqrt(tf.maximum(tf.cast(1.0, update.dtype), rows / cols))
+        rows = keras.ops.cast(update.shape[-2], update.dtype)
+        cols = keras.ops.cast(update.shape[-1], update.dtype)
+        scale = keras.ops.sqrt(keras.ops.maximum(1.0, rows / cols))
         update = update * scale
 
         if rank > 2:
-            update = tf.reshape(update, original_shape)
+            update = keras.ops.reshape(update, original_shape)
+        self.assign_sub(variable, update * lr)
 
-        variable.assign_sub(update * lr)
-
-    def _adamw_learning_rate(self, dtype):
-        if isinstance(
-            self.adamw_lr, tf.keras.optimizers.schedules.LearningRateSchedule
+    def _adamw_learning_rate(self, learning_rate, dtype):
+        if self.adamw_lr is self.lr:
+            lr = learning_rate
+        elif isinstance(
+            self.adamw_lr, keras.optimizers.schedules.LearningRateSchedule
         ):
-            if self.adamw_lr is self._learning_rate:
-                lr = self.learning_rate
-            else:
-                lr = self.adamw_lr(self.iterations)
+            lr = self.adamw_lr(self.iterations)
+        elif callable(self.adamw_lr):
+            lr = self.adamw_lr()
         else:
             lr = self.adamw_lr
-        return tf.cast(lr, dtype)
+        return keras.ops.cast(lr, dtype)
 
-    def _adamw_update_step(self, gradient, variable, var_key):
-        lr = self._adamw_learning_rate(variable.dtype)
-        if hasattr(variable, "lr_multiplier"):
-            lr = lr * variable.lr_multiplier
-
-        local_step = tf.cast(self.iterations + 1, variable.dtype)
-        beta_1_power = tf.pow(
-            tf.cast(self.adamw_beta_1, variable.dtype), local_step
+    def _adamw_update_step(self, gradient, variable, learning_rate, index):
+        lr = self._adamw_learning_rate(learning_rate, variable.dtype)
+        lr = learning_rate_for_variable(lr, variable)
+        gradient = keras.ops.cast(gradient, variable.dtype)
+        local_step = keras.ops.cast(self.iterations + 1, variable.dtype)
+        beta_1_power = keras.ops.power(
+            keras.ops.cast(self.adamw_beta_1, variable.dtype), local_step
         )
-        beta_2_power = tf.pow(
-            tf.cast(self.adamw_beta_2, variable.dtype), local_step
+        beta_2_power = keras.ops.power(
+            keras.ops.cast(self.adamw_beta_2, variable.dtype), local_step
         )
 
-        m = self._adamw_momentums_dict[var_key]
-        v = self._adamw_velocities_dict[var_key]
+        m = self._adamw_momentums[index]
+        v = self._adamw_velocities[index]
+        alpha = lr * keras.ops.sqrt(1.0 - beta_2_power) / (1.0 - beta_1_power)
 
-        alpha = lr * tf.sqrt(1 - beta_2_power) / (1 - beta_1_power)
-
-        if isinstance(gradient, tf.IndexedSlices):
-            gradient = tf.IndexedSlices(
-                tf.cast(gradient.values, variable.dtype),
-                gradient.indices,
-                gradient.dense_shape,
-            )
-            m.assign_add(-m * (1 - self.adamw_beta_1))
-            m.scatter_add(
-                tf.IndexedSlices(
-                    gradient.values * (1 - self.adamw_beta_1), gradient.indices
-                )
-            )
-            v.assign_add(-v * (1 - self.adamw_beta_2))
-            v.scatter_add(
-                tf.IndexedSlices(
-                    tf.square(gradient.values) * (1 - self.adamw_beta_2),
-                    gradient.indices,
-                )
-            )
-        else:
-            gradient = tf.cast(gradient, variable.dtype)
-            m.assign_add((gradient - m) * (1 - self.adamw_beta_1))
-            v.assign_add(
-                (tf.square(gradient) - v) * (1 - self.adamw_beta_2)
-            )
-        variable.assign_sub(
-            (m * alpha) / (tf.sqrt(v) + self.adamw_epsilon)
+        self.assign(m, m + (gradient - m) * (1.0 - self.adamw_beta_1))
+        self.assign(
+            v,
+            v + (keras.ops.square(gradient) - v) * (1.0 - self.adamw_beta_2),
+        )
+        self.assign_sub(
+            variable,
+            (m * alpha) / (keras.ops.sqrt(v) + self.adamw_epsilon),
         )
 
     def _apply_weight_decay(self, variables):
         for variable in variables:
             if not self._use_weight_decay(variable):
                 continue
-            if self._use_muon_dict[self._var_key(variable)]:
+            index = self._get_variable_index(variable)
+            if self._is_muon[index]:
                 weight_decay = self.weight_decay
-                lr = tf.cast(self.learning_rate, variable.dtype)
+                lr = keras.ops.cast(self.learning_rate, variable.dtype)
             else:
                 weight_decay = self.adamw_weight_decay
-                lr = self._adamw_learning_rate(variable.dtype)
+                lr = self._adamw_learning_rate(self.learning_rate, variable.dtype)
             if weight_decay is None:
                 continue
-            wd = tf.cast(weight_decay, variable.dtype)
-            variable.assign_sub(variable * wd * lr)
+            wd = keras.ops.cast(weight_decay, variable.dtype)
+            self.assign_sub(variable, variable * wd * lr)
 
     def _clip_gradients(self, grads):
-        clipped_grads = []
-        for g in grads:
-            g = replace_nan(g, tf.cast(0.0, g.dtype))
-            clipped_grads.append(g)
-        grads = super()._clip_gradients(clipped_grads)
-        return grads
+        return super()._clip_gradients(replace_nan_gradients(grads))
 
     def get_config(self):
         config = super().get_config()
+        config.pop("learning_rate", None)
         config.update(
             {
-                "lr": self._serialize_hyperparameter(self._learning_rate),
+                "lr": _serialize_learning_rate(self.lr),
                 "weight_decay": self.weight_decay,
                 "momentum": self.momentum,
                 "nesterov": self.nesterov,
                 "ns_steps": self.ns_steps,
-                "adamw_lr": self._serialize_hyperparameter(self.adamw_lr),
+                "adamw_lr": _serialize_learning_rate(self.adamw_lr),
                 "adamw_beta_1": self.adamw_beta_1,
                 "adamw_beta_2": self.adamw_beta_2,
                 "adamw_weight_decay": self.adamw_weight_decay,
@@ -267,3 +221,10 @@ class Muon_EXT(_OPTIMIZER):
             }
         )
         return config
+
+    @classmethod
+    def from_config(cls, config):
+        config = config.copy()
+        config["lr"] = _deserialize_learning_rate(config["lr"])
+        config["adamw_lr"] = _deserialize_learning_rate(config["adamw_lr"])
+        return cls(**config)

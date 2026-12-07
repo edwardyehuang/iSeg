@@ -5,22 +5,19 @@
 
 # This code implemented https://arxiv.org/pdf/2301.00808.pdf
 
-import tensorflow as tf
+import keras
 import numpy as np
 
-from iseg.utils.drops import drop_path
+from iseg.backbones.utils.drop_path import DropPath
 from iseg.backbones.utils.layerwise_decay import decay_layers_lr
+from iseg.utils.slash_utils import replace_slash as _N
 
-from iseg.utils.keras3_utils import Keras3_Layer_Wrapper, Keras3_Model_Wrapper, _N
 
-
-class GlobalResponseNormlizationLayer(Keras3_Layer_Wrapper):
+class GlobalResponseNormlizationLayer(keras.layers.Layer):
 
     def __init__(self, trainable=True, epsilon=1e-6, name=None):
-        super().__init__(trainable=trainable, name=name)
-
+        super().__init__(trainable=trainable, name=_N(name))
         self.epsilon = epsilon
-
 
     def build(self, input_shape):
 
@@ -30,106 +27,90 @@ class GlobalResponseNormlizationLayer(Keras3_Layer_Wrapper):
             name="gamma",
             shape=[1, 1, 1, channels],
             trainable=self.trainable,
-            initializer=tf.zeros_initializer(),
-            dtype=tf.float32,
+            initializer="zeros",
+            dtype="float32",
         )
 
         self.beta = self.add_weight(
             name="beta",
             shape=[1, 1, 1, channels],
             trainable=self.trainable,
-            initializer=tf.zeros_initializer(),
-            dtype=tf.float32,
+            initializer="zeros",
+            dtype="float32",
         )
 
         super().build(input_shape)
 
-    def call (self, inputs, training=None):
+    def call(self, inputs, training=None):
 
-        x = inputs
-        x = tf.cast(x, tf.float32)
+        x = keras.ops.cast(inputs, "float32")
+        beta = keras.ops.cast(self.beta, "float32")
+        gamma = keras.ops.cast(self.gamma, "float32")
 
-        beta = tf.cast(self.beta, tf.float32)
-        gamma = tf.cast(self.gamma, tf.float32)
-
-        gx = tf.pow((tf.reduce_sum(tf.pow(x, 2), axis=(1, 2), keepdims=True) + self.epsilon), 0.5)
-        # gx = tf.nn.l2_normalize(x, axis=(1, 2), epsilon=1e-6)
-        nx = gx / (tf.reduce_mean(gx, axis=-1, keepdims=True) + self.epsilon)
+        gx = keras.ops.sqrt(keras.ops.sum(keras.ops.square(x), axis=(1, 2), keepdims=True) + self.epsilon)
+        nx = gx / (keras.ops.mean(gx, axis=-1, keepdims=True) + self.epsilon)
 
         x = gamma * (x * nx) + beta + x
 
-        return tf.cast(x, inputs.dtype)
+        return keras.ops.cast(x, inputs.dtype)
 
 
-class Block(Keras3_Model_Wrapper):
+class Block(keras.Model):
     def __init__(self, filters, drop_path_prob=0.0, name=None):
 
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.drop_path_prob = drop_path_prob
         self.filters = filters
 
-        self.dwconv = tf.keras.layers.DepthwiseConv2D(kernel_size=7, padding="same", name=_N(f"{self.name}/dwconv"))
-
-        self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-6, name=_N(f"{self.name}/norm"))
-
-        self.pwconv1 = tf.keras.layers.Dense(units=4 * filters, name=_N(f"{self.name}/pwconv1"))
+        self.dwconv = keras.layers.DepthwiseConv2D(kernel_size=7, padding="same", name=_N(f"{self.name}/dwconv"))
+        self.norm = keras.layers.LayerNormalization(epsilon=1e-6, name=_N(f"{self.name}/norm"))
+        self.pwconv1 = keras.layers.Dense(units=4 * filters, name=_N(f"{self.name}/pwconv1"))
         self.grn = GlobalResponseNormlizationLayer(trainable=self.trainable, name=_N(f"{self.name}/grn"))
-        self.pwconv2 = tf.keras.layers.Dense(units=filters, name=_N(f"{self.name}/pwconv2"))
-
-    def build(self, input_shape):
-
-        super().build(input_shape)
+        self.pwconv2 = keras.layers.Dense(units=filters, name=_N(f"{self.name}/pwconv2"))
+        self.drop_path = DropPath(drop_path_prob)
 
     def call(self, inputs, training=None):
 
-        x = inputs
-        x = self.dwconv(x)
+        x = self.dwconv(inputs)
         x = self.norm(x)
         x = self.pwconv1(x)
-        x = tf.nn.gelu(x)
+        x = keras.activations.gelu(x)
         x = self.grn(x)
         x = self.pwconv2(x)
-
-        if self.drop_path_prob != 0.0 and training:
-            x = drop_path(x, drop_prob=self.drop_path_prob, training=training)
-        x += tf.cast(inputs, x.dtype)
+        x = self.drop_path(x, training=training)
+        x = x + keras.ops.cast(inputs, x.dtype)
 
         return x
 
 
-class DownSampleLayer(Keras3_Model_Wrapper):
+class DownSampleLayer(keras.Model):
     def __init__(self, filters=96, strides=2, swap=False, name=None):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.swap = swap
         names = ["1", "0"] if swap else ["0", "1"]
 
-        self.norm = tf.keras.layers.LayerNormalization(epsilon=1e-6, name=_N(f"{self.name}/{names[0]}"))
-        self.conv = tf.keras.layers.Conv2D(
-            filters=filters, kernel_size=strides, strides=strides, padding="same", name=_N(f"{self.name}/{names[1]}")
+        self.norm = keras.layers.LayerNormalization(epsilon=1e-6, name=_N(f"{self.name}/{names[0]}"))
+        self.conv = keras.layers.Conv2D(
+            filters=filters,
+            kernel_size=strides,
+            strides=strides,
+            padding="same",
+            name=_N(f"{self.name}/{names[1]}"),
         )
-
-    def build(self, input_shape):
-
-        super().build(input_shape)
 
     def call(self, inputs, training=None):
 
-        x = inputs
-
         if self.swap:
-            x = self.norm(self.conv(x))
-        else:
-            x = self.conv(self.norm(x))
-
-        return x
+            return self.norm(self.conv(inputs))
+        return self.conv(self.norm(inputs))
 
 
-class Stage(Keras3_Model_Wrapper):
+class Stage(keras.Model):
     def __init__(self, filters=96, depth=3, drop_path_probs=[], name=None):
 
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         assert len(drop_path_probs) == 0 or len(drop_path_probs) == depth
 
@@ -142,10 +123,6 @@ class Stage(Keras3_Model_Wrapper):
             for i in range(depth)
         ]
 
-    def build(self, input_shape):
-
-        super().build(input_shape)
-
     def call(self, inputs, training=None):
 
         x = inputs
@@ -156,7 +133,7 @@ class Stage(Keras3_Model_Wrapper):
         return x
 
 
-class ConvNeXtV2(Keras3_Model_Wrapper):
+class ConvNeXtV2(keras.Model):
     def __init__(
         self,
         depths=[3, 3, 9, 3],
@@ -165,7 +142,7 @@ class ConvNeXtV2(Keras3_Model_Wrapper):
         return_endpoints=False,
         name=None,
     ):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.return_endpoints = return_endpoints
 
@@ -182,7 +159,10 @@ class ConvNeXtV2(Keras3_Model_Wrapper):
         for i in range(num_stage):
             self.downsample_blocks += [
                 DownSampleLayer(
-                    filters=filters_list[i], strides=4 if i == 0 else 2, swap=i == 0, name=_N(f"downsample_layers/{i}"),
+                    filters=filters_list[i],
+                    strides=4 if i == 0 else 2,
+                    swap=i == 0,
+                    name=_N(f"downsample_layers/{i}"),
                 )
             ]
 
@@ -197,44 +177,33 @@ class ConvNeXtV2(Keras3_Model_Wrapper):
 
             cur += depths[i]
 
-    def build(self, input_shape):
-
-        super().build(input_shape)
-
     def call(self, inputs, training=None):
 
         x = inputs
-
         endpoints = [None]
 
         for i in range(len(self.stages)):
             x = self.downsample_blocks[i](x, training=training)
             x = self.stages[i](x, training=training)
-
             endpoints += [x]
 
         if self.return_endpoints:
             return endpoints
 
         return x
-    
 
-    def decay_lr(
-        self, 
-        rate=0.99
-    ):
+    def decay_lr(self, rate=0.99):
 
         stages = list(self.stages)
         stages.reverse()
-
         decay_layers_lr(stages, rate=rate)
 
 
 def convnext_v2_nano(return_endpoints=False):
 
     return ConvNeXtV2(
-        depths=[2, 2, 8, 2], 
-        filters_list=[80, 160, 320, 640], 
+        depths=[2, 2, 8, 2],
+        filters_list=[80, 160, 320, 640],
         return_endpoints=return_endpoints,
         drop_path_rate=0.1,
     )
@@ -243,8 +212,8 @@ def convnext_v2_nano(return_endpoints=False):
 def convnext_v2_tiny(return_endpoints=False):
 
     return ConvNeXtV2(
-        depths=[3, 3, 9, 3], 
-        filters_list=[96, 192, 384, 768], 
+        depths=[3, 3, 9, 3],
+        filters_list=[96, 192, 384, 768],
         return_endpoints=return_endpoints,
         drop_path_rate=0.1,
     )
@@ -253,8 +222,8 @@ def convnext_v2_tiny(return_endpoints=False):
 def convnext_v2_large(return_endpoints=False):
 
     return ConvNeXtV2(
-        depths=[3, 3, 27, 3], 
-        filters_list=[192, 384, 768, 1536], 
+        depths=[3, 3, 27, 3],
+        filters_list=[192, 384, 768, 1536],
         return_endpoints=return_endpoints,
         drop_path_rate=0.3,
     )
@@ -263,8 +232,8 @@ def convnext_v2_large(return_endpoints=False):
 def convnext_v2_huge(return_endpoints=False):
 
     return ConvNeXtV2(
-        depths=[3, 3, 27, 3], 
-        filters_list=[352, 704, 1408, 2816], 
+        depths=[3, 3, 27, 3],
+        filters_list=[352, 704, 1408, 2816],
         return_endpoints=return_endpoints,
         drop_path_rate=0.4,
     )
@@ -273,7 +242,6 @@ def convnext_v2_huge(return_endpoints=False):
 def build_dilated_convnext(model: ConvNeXtV2, output_stride=32):
 
     num_stages = len(model.stages)
-
     current_os = 1
     current_dilation = 1
 

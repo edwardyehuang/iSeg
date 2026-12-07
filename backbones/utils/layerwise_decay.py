@@ -3,13 +3,21 @@
 # Copyright (c) 2023 edwardyehuang (https://github.com/edwardyehuang)
 # ===================================================================
 
-import tensorflow as tf
-import numpy as np
 
-from iseg.utils.train_utils import set_weights_lr_multiplier
+def _set_lr_multiplier(weights, rate):
+    if isinstance(weights, tuple):
+        weights = list(weights)
+    if not isinstance(weights, list):
+        weights = [weights]
+
+    for weight in weights:
+        weight.lr_multiplier = rate
+        if hasattr(weight, "values"):
+            for sub_weight in weight.values:
+                sub_weight.lr_multiplier = rate
 
 
-def decay_layers_lr (layers=[], weights=[], rate=0.99):
+def decay_layers_lr(layers=[], weights=[], rate=0.99):
 
     num_layers = len(layers)
 
@@ -27,31 +35,20 @@ def decay_layers_lr (layers=[], weights=[], rate=0.99):
         for sub_layer in layer:
             print(f"decay lr for {sub_layer.name} with rate = {current_rate}")
 
-            var_list = sub_layer.trainable_weights
-
-            for v in var_list:
+            for variable in sub_layer.trainable_weights:
                 current_lr_multiplier = current_rate
 
-                if hasattr(v, 'lr_multiplier'):
-                    current_lr_multiplier *= v.lr_multiplier
-                    print(f"Found existing lr_multiplier = {v.lr_multiplier}, set new lr_multiplier = {current_lr_multiplier}")
+                if hasattr(variable, "lr_multiplier"):
+                    current_lr_multiplier *= variable.lr_multiplier
+                    print(
+                        f"Found existing lr_multiplier = {variable.lr_multiplier}, "
+                        f"set new lr_multiplier = {current_lr_multiplier}"
+                    )
 
-                set_weights_lr_multiplier(
-                    v, 
-                    lr_multiplier=current_lr_multiplier
-                )
+                _set_lr_multiplier(variable, current_lr_multiplier)
 
-    
     current_rate = rate ** (num_layers - 1)
 
     for weight in weights:
-
-        current_lr_multiplier = 1.
-
-        if hasattr(weight, 'lr_multiplier'):
-            current_lr_multiplier = weight.lr_multiplier
-
-        set_weights_lr_multiplier(
-            weight, 
-            lr_multiplier=current_lr_multiplier * current_rate
-        )
+        current_lr_multiplier = weight.lr_multiplier if hasattr(weight, "lr_multiplier") else 1.0
+        _set_lr_multiplier(weight, current_lr_multiplier * current_rate)

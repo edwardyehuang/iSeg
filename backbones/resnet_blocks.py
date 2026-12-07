@@ -10,15 +10,22 @@
 import keras
 
 from iseg.layers.normalizations import normalization
-from tensorflow.python.keras.utils import conv_utils
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
 
 BN_EPSILON = 1.001e-5
 
 DEFAULT_CONV_FUNC = keras.layers.Conv2D
 
 
-class BlockType1(Keras3_Model_Wrapper):
+def _normalize_tuple(value):
+    if isinstance(value, int):
+        return (value, value)
+    value = tuple(value)
+    if len(value) != 2:
+        raise ValueError(f"Expected an int or a pair, received {value}")
+    return value
+
+
+class BlockType1(keras.Model):
     def __init__(
         self, 
         filters, 
@@ -60,8 +67,7 @@ class BlockType1(Keras3_Model_Wrapper):
     @strides.setter
     def strides(self, value):
 
-        value = conv_utils.normalize_tuple(value, self.shortcut_conv.rank, "strides")
-
+        value = _normalize_tuple(value)
         self.conv1_conv.strides = value
 
         if self.conv_shortcut:
@@ -74,12 +80,10 @@ class BlockType1(Keras3_Model_Wrapper):
     @atrous_rates.setter
     def atrous_rates(self, value):
 
-        value = conv_utils.normalize_tuple(value, self.conv2_conv.rank, "dilation_rate")
-
         if self.conv2_conv.built:
             raise ValueError("conv has been built")
 
-        self.conv2_conv.dilation_rate = value
+        self.conv2_conv.dilation_rate = _normalize_tuple(value)
 
     def call(self, inputs, training=None, **kwargs):
 
@@ -108,7 +112,7 @@ class BlockType1(Keras3_Model_Wrapper):
         return x
 
 
-class BlockType2(Keras3_Model_Wrapper):
+class BlockType2(keras.Model):
     def __init__(
         self,
         filters,
@@ -182,9 +186,9 @@ class BlockType2(Keras3_Model_Wrapper):
 
         if self.strides > 1:
             if "avg" in self.downsample_method:
-                shortcut = keras.ops.average_pool(shortcut, self.conv2_conv.strides, self.conv2_conv.strides, "SAME")
+                shortcut = keras.ops.average_pool(shortcut, self.conv2_conv.strides, self.conv2_conv.strides, "same")
             elif "max" in self.downsample_method:
-                shortcut = keras.ops.average_pool(shortcut, self.conv2_conv.strides, self.conv2_conv.strides, "SAME")
+                shortcut = keras.ops.max_pool(shortcut, self.conv2_conv.strides, self.conv2_conv.strides, "same")
             else:
                 raise ValueError("Only max or avg are supported")
 

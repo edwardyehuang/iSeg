@@ -3,27 +3,31 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
+import math
 import os
-import time
 
-import tensorflow as tf
 import keras
+import numpy as np
+import tensorflow as tf
 
 from iseg.data_process.utils import pad_to_bounding_box
 from iseg.data_process.input_norm_types import InputNormTypes
 from iseg.data_process.input_norm import normalize_input_value_range
 from iseg.data_process.mean_pixel import get_mean_pixel
-from iseg.core_inference import *
-
+from iseg.core_inference import (
+    convert_to_list_if_dict,
+    convert_to_list_if_single,
+    multi_results_handler,
+)
 from iseg.core_model import SegBase
 from iseg.utils.data_loader import load_image_tensor_from_path
 
 
 def predict_with_dir(
-    distribute_strategy : tf.distribute.Strategy,
-    batch_size : int,
+    distribute_strategy,
+    batch_size: int,
     model,
-    input_dir : str,
+    input_dir: str,
     crop_height=512,
     crop_width=512,
     resize_height=None,
@@ -35,240 +39,135 @@ def predict_with_dir(
     image_predict_func=None,
     output_ext=".png",
 ):
-    
     if image_predict_func is None:
         image_predict_func = default_image_predict
-
-    compiled_image_predict_func = None
-
-    if not tf.io.gfile.exists(output_dir):
-        tf.io.gfile.makedirs(output_dir)
+    output_dir = output_dir or input_dir
+    tf.io.gfile.makedirs(output_dir)
 
     print("Input dir : ", input_dir)
     print("Output dir : ", output_dir)
-
-    if _is_tpu_strategy(distribute_strategy):
-        keras.backend.set_floatx("bfloat16")
-    else:
-        keras.backend.set_floatx("float16")
-
-    curent_dtype = keras.backend.floatx()
-
     if not os.path.isdir(input_dir):
-        raise ValueError(f"Input directory {input_dir} does not exist or is not a directory.")
+        raise ValueError(f"Input directory {input_dir} does not exist")
 
-    paths = get_data_paths(input_dir, image_sets)
-    ds = tf.data.Dataset.from_tensor_slices(paths)
-
-    image_count = len(paths[0])
-
+    paths, names = get_data_paths(input_dir, image_sets)
+    image_count = len(paths)
     if image_count == 0:
-        raise ValueError("No images found in the input directory, please check the input directory and image sets.")
+        raise ValueError("No images found in the input directory")
 
+    current_dtype = keras.backend.floatx()
+    ds = tf.data.Dataset.from_tensor_slices((paths, names))
     ds = ds.map(
         data_process(
-            crop_height, 
+            crop_height,
             crop_width,
             resize_height=resize_height,
             resize_width=resize_width,
-            input_norm_type=model.input_norm_type, 
-            dtype=curent_dtype
-        ), 
-        num_parallel_calls=tf.data.experimental.AUTOTUNE
+            input_norm_type=model.input_norm_type,
+            dtype=current_dtype,
+        ),
+        num_parallel_calls=tf.data.experimental.AUTOTUNE,
     )
-
-    ds = ds.repeat()
-
-    num_takes = image_count + image_count % batch_size
-
-    print(f"num_takes: {num_takes}")
-
-    ds = ds.take(image_count + image_count % batch_size)
+    num_takes = int(math.ceil(image_count / batch_size) * batch_size)
+    ds = ds.repeat().take(num_takes)
     ds = ds.batch(batch_size, drop_remainder=True)
+    ds = ds.prefetch(tf.data.experimental.AUTOTUNE)
 
-    # DTensor-backed strategies perform sharding internally; applying an
-    # AutoShardPolicy may conflict with DTensorDataset.
-    if getattr(distribute_strategy, "_mesh", None) is None:
-        options = tf.data.Options()
-        options.experimental_distribute.auto_shard_policy = tf.data.experimental.AutoShardPolicy.AUTO
-        ds = ds.with_options(options)
+    model.inference_configs.scale_rates = scale_rates
+    model.inference_configs.flip = flip
+    model.inference_configs.use_cpu_cache = False
 
-    ds = ds.prefetch(buffer_size=tf.data.experimental.AUTOTUNE)
-
-    with distribute_strategy.scope():
-
-        if compiled_image_predict_func is None:
-
-            compiled_image_predict_func = tf.function(
-                image_predict_func, 
-                autograph=False,
-                reduce_retracing=True,
-            ).get_concrete_function(
+    for image_tensor, output_size, output_name in ds:
+        if image_predict_func is default_image_predict:
+            with distribute_strategy.scope():
+                logits = model.predict(
+                    image_tensor,
+                    batch_size=batch_size,
+                    verbose=0,
+                )
+            predicts = _prediction_outputs(logits)
+        else:
+            predicts = image_predict_func(
                 model,
-                tf.TensorSpec([None, None, None, 3], curent_dtype),
+                keras.ops.cast(image_tensor, current_dtype),
                 scale_rates,
                 flip,
             )
 
-    yield from _predict_with_strategy(
-        distribute_strategy=distribute_strategy,
-        ds=ds,
-        compiled_image_predict_func=compiled_image_predict_func,
-        curent_dtype=curent_dtype,
-        batch_size=batch_size,
-        output_dir=output_dir,
-        output_ext=output_ext,
-    )
-
-
-def _predict_with_strategy(
-    distribute_strategy,
-    ds,
-    compiled_image_predict_func,
-    curent_dtype,
-    batch_size,
-    output_dir,
-    output_ext,
-):
-    """Inference path for classic and 1-D DTensor strategies."""
-
-    ds = distribute_strategy.experimental_distribute_dataset(ds)
-
-    @tf.function(
-        autograph=False, 
-        reduce_retracing=True, 
-    )
-    def step_fn(image_tensor):
-
-        image_tensor = tf.cast(image_tensor, curent_dtype)
-
-        result = compiled_image_predict_func(
-            image_tensor,
-        )
-
-        return result
-    
-
-    def run_fn (image_tensor):
-
-        result = distribute_strategy.run(step_fn, args=(image_tensor,))
-
-        return result
-    
-    for image_tensor, output_size, output_name in ds:
-        
-        predicts = run_fn(image_tensor)
-
-        output_name = _maybe_local_results(distribute_strategy, output_name)
-        output_name = tf.concat(output_name, axis=0)
-        output_path = tf.strings.join([output_dir, output_name], separator=os.sep)
-
-        output_size = _maybe_local_results(distribute_strategy, output_size)
-        output_size = tf.concat(output_size, axis=0)
-
-        for i in range(len(predicts)):
-            batch_predict = predicts[i]
-            batch_predict = _maybe_local_results(distribute_strategy, batch_predict)
-            batch_predict = tf.concat(batch_predict, axis=0)
-
+        output_size = np.asarray(output_size)
+        output_name = np.asarray(output_name)
+        for i, batch_predict in enumerate(predicts):
+            batch_predict = np.asarray(batch_predict)
             for k in range(batch_size):
-                predict = batch_predict[k]
-                orginal_size = output_size[k]
-
-                predict = tf.image.crop_to_bounding_box(predict, 0, 0, orginal_size[0], orginal_size[1])
-                predict = tf.cast(predict, tf.uint8)
-
+                height, width = map(int, output_size[k])
+                predict = batch_predict[k, :height, :width]
+                predict = np.asarray(predict, dtype=np.uint8)
                 png = tf.io.encode_png(predict)
-                path = output_path[k]
-
+                name = output_name[k]
+                if isinstance(name, bytes):
+                    name = name.decode("utf-8")
                 if i > 0:
-                    path = path + "_{}".format(i)
-
-                tf.io.write_file(path + output_ext, png)
-
+                    name = f"{name}_{i}"
+                path = os.path.join(output_dir, name + output_ext)
+                tf.io.write_file(path, png)
         yield batch_size
 
 
-def _maybe_local_results(strategy, value):
-    """Return per-replica tensors that can be concatenated.
-
-    For distributed strategies ``experimental_local_results`` returns the
-    per-device slices.  For non-distributed values (e.g. string/size tensors
-    from a regular dataset) it returns a single-element tuple so the same
-    ``tf.concat`` pattern can be reused.
-    """
-    try:
-        return strategy.experimental_local_results(value)
-    except (ValueError, NotImplementedError):
-        return (value,)
+def _prediction_outputs(logits):
+    logits = convert_to_list_if_dict(logits)
+    logits = convert_to_list_if_single(logits)
+    predicts = multi_results_handler(
+        logits,
+        lambda x: keras.ops.cast(keras.ops.argmax(x, axis=-1), "int32"),
+    )
+    return multi_results_handler(
+        predicts, lambda x: keras.ops.expand_dims(x, axis=-1)
+    )
 
 
-def _is_tpu_strategy(strategy):
-    if isinstance(strategy, tf.distribute.TPUStrategy):
-        return True
-    mesh = getattr(strategy, "_mesh", None)
-    return mesh is not None and mesh.device_type() == "TPU"
-
-
-def get_data_paths(
-    input_dir, 
-    image_sets=None
-):
+def get_data_paths(input_dir, image_sets=None):
     paths = []
     names = []
-
     for root, dirs, files in tf.io.gfile.walk(input_dir):
         for filename in files:
             file_path = root + os.sep + filename
-
             filename_wo_ext = os.path.splitext(filename)[0]
-
             if image_sets is not None and filename_wo_ext not in image_sets:
                 continue
-
             paths.append(file_path)
             names.append(filename_wo_ext)
-
     return paths, names
 
 
-def data_process (
-    crop_height, 
-    crop_width, 
+def data_process(
+    crop_height,
+    crop_width,
     resize_height=None,
     resize_width=None,
     input_norm_type=InputNormTypes.ZERO_MEAN,
-    dtype=tf.float32
+    dtype=tf.float32,
 ):
+    dtype = tf.as_dtype(dtype)
 
-    @tf.autograph.experimental.do_not_convert
-    def inner_fn (file_path, filename_wo_ext):
-
+    def inner_fn(file_path, filename_wo_ext):
         image_tensor, _ = load_image_tensor_from_path(file_path)
-        
         if resize_height is not None and resize_width is not None:
             image_tensor = tf.image.resize(
-                image_tensor, 
-                [resize_height, resize_width], 
-                method=tf.image.ResizeMethod.BILINEAR
+                image_tensor,
+                [resize_height, resize_width],
+                method=tf.image.ResizeMethod.BILINEAR,
             )
-
         image_size = tf.shape(image_tensor)[0:2]
-
         image_tensor = pad_to_bounding_box(
-            image_tensor, 
-            0, 
-            0, 
-            crop_height, 
-            crop_width, 
+            image_tensor,
+            0,
+            0,
+            crop_height,
+            crop_width,
             pad_value=get_mean_pixel(input_norm_type),
-        
         )
-
         image_tensor = tf.cast(image_tensor, dtype)
-
         return image_tensor, image_size, filename_wo_ext
-    
+
     return inner_fn
 
 
@@ -278,24 +177,10 @@ def default_image_predict(
     scale_rates=[0.5, 0.75, 1.0, 1.25, 1.5, 1.75],
     flip=True,
 ):
-    
-    # image_tensor = tf.cast(image_tensor, tf.int32)
-
-    print("Tracing default_image_predict with image_tensor shape: ", image_tensor.shape)
-
     logits = model.inference_with_multi_scales(
-        image_tensor, 
-        training=False, 
-        scale_rates=scale_rates, 
-        flip=flip
+        image_tensor,
+        training=False,
+        scale_rates=scale_rates,
+        flip=flip,
     )
-
-    logits = convert_to_list_if_single(logits)
-    predicts = multi_results_handler(
-        logits, lambda x: tf.argmax(x, axis=-1, output_type=tf.int32)
-    )  # Now the size = [N, h, w]
-    predicts = multi_results_handler(predicts, lambda x: tf.expand_dims(x, axis=-1))  # Now the size = [N, h, w, 1]
-
-    return predicts
-
-
+    return _prediction_outputs(logits)

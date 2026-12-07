@@ -5,21 +5,19 @@
 
 # WIP DO NOT USE
 
-import tensorflow as tf
-
-from tensorflow.python.keras.utils import conv_utils
+import keras
 
 from iseg.layers.normalizations import normalization
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
+from iseg.utils.slash_utils import replace_slash as _N
 
 
-class MobileNetV2(Keras3_Model_Wrapper):
+class MobileNetV2(keras.Model):
     def __init__(self, alpha=1.0, return_endpoints=False, name=None):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         first_block_filters = _make_divisible(32 * alpha, 8)
 
-        self.conv1 = tf.keras.layers.Conv2D(
+        self.conv1 = keras.layers.Conv2D(
             first_block_filters, (3, 3), strides=(2, 2), padding="same", use_bias=False, name="Conv1"
         )
         self.bn_conv1 = normalization(name="bn_Conv1")
@@ -36,7 +34,7 @@ class MobileNetV2(Keras3_Model_Wrapper):
 
         last_block_filters = _make_divisible(1280 * alpha, 8) if alpha > 1.0 else 1280
 
-        self.last_block_conv = tf.keras.layers.Conv2D(last_block_filters, (1, 1), use_bias=False, name="Conv_1")
+        self.last_block_conv = keras.layers.Conv2D(last_block_filters, (1, 1), use_bias=False, name="Conv_1")
         self.last_block_conv_bn = normalization(name="Conv_1_bn")
 
         self.return_endpoints = return_endpoints
@@ -47,7 +45,7 @@ class MobileNetV2(Keras3_Model_Wrapper):
 
         x = self.conv1(inputs)
         x = self.bn_conv1(x, training=training)
-        x = tf.nn.relu6(x)
+        x = keras.ops.relu6(x)
 
         for block in self.blocks:
 
@@ -58,7 +56,7 @@ class MobileNetV2(Keras3_Model_Wrapper):
 
         x = self.last_block_conv(x)
         x = self.last_block_conv_bn(x, training=training)
-        x = tf.nn.relu6(x)
+        x = keras.ops.relu6(x)
 
         endpoints += [x]
 
@@ -81,7 +79,7 @@ class MobileNetV2(Keras3_Model_Wrapper):
             )
 
 
-class InvertedResBlock(Keras3_Model_Wrapper):
+class InvertedResBlock(keras.Model):
     def __init__(self, expansion, stride, alpha, filters, block_id):
         super().__init__()
 
@@ -96,7 +94,7 @@ class InvertedResBlock(Keras3_Model_Wrapper):
         if not self.block_id:
             self.prefix = "expanded_conv_"
 
-        self.depthwise = tf.keras.layers.DepthwiseConv2D(
+        self.depthwise = keras.layers.DepthwiseConv2D(
             (3, 3),
             strides=stride,
             use_bias=False,
@@ -113,19 +111,19 @@ class InvertedResBlock(Keras3_Model_Wrapper):
         self.pointwise_filters = _make_divisible(pointwise_conv_filters, 8)
 
         if self.block_id:
-            self.expand_conv = tf.keras.layers.Conv2D(
+            self.expand_conv = keras.layers.Conv2D(
                 self.expansion * self.in_channels, (1, 1), padding="same", use_bias=False, name=self.prefix + "expand"
             )
             self.expand_bn = normalization(name=self.prefix + "expand_BN")
-            
-        self.pad = tf.keras.layers.ZeroPadding2D(padding=correct_pad(input_shape, 3), name=self.prefix + "pad")
 
-        self.project = tf.keras.layers.Conv2D(
+        self.pad = keras.layers.ZeroPadding2D(padding=correct_pad(input_shape, 3), name=self.prefix + "pad")
+
+        self.project = keras.layers.Conv2D(
             self.pointwise_filters, (1, 1), padding="same", use_bias=False, name=self.prefix + "project"
         )
         self.project_bn = normalization(name=self.prefix + "project_BN")
 
-        # super().build(input_shape)
+        super().build(input_shape)
 
     @property
     def strides(self):
@@ -134,11 +132,10 @@ class InvertedResBlock(Keras3_Model_Wrapper):
     @strides.setter
     def strides(self, value):
 
-        value = conv_utils.normalize_tuple(value, self.depthwise.rank, "strides")
+        value = _normalize_tuple(value)
 
         self.depthwise.strides = value
         self.depthwise.padding = "same" if value[0] == 1 else "valid"
-        
 
     @property
     def atrous_rates(self):
@@ -147,9 +144,7 @@ class InvertedResBlock(Keras3_Model_Wrapper):
     @atrous_rates.setter
     def atrous_rates(self, value):
 
-        value = conv_utils.normalize_tuple(value, self.depthwise.rank, "dilation_rate")
-
-        self.depthwise.dilation_rate = value
+        self.depthwise.dilation_rate = _normalize_tuple(value)
 
     def call(self, inputs, training=None):
 
@@ -158,31 +153,39 @@ class InvertedResBlock(Keras3_Model_Wrapper):
         if self.block_id:
             x = self.expand_conv(x)
             x = self.expand_bn(x, training=training)
-            x = tf.nn.relu6(x)
+            x = keras.ops.relu6(x)
 
         if self.strides == 2:
             x = self.pad(x)
 
         x = self.depthwise(x)
         x = self.depthwise_bn(x, training=training)
-        x = tf.nn.relu6(x)
+        x = keras.ops.relu6(x)
 
         x = self.project(x)
         x = self.project_bn(x, training=training)
 
         if self.in_channels == self.pointwise_filters and self.orginal_stride == 1:
-            x = inputs + x
+            x = keras.ops.cast(inputs, x.dtype) + x
 
         return x
 
 
+def _normalize_tuple(value):
+    if isinstance(value, int):
+        return (value, value)
+    if isinstance(value, (tuple, list)) and len(value) == 2:
+        return tuple(value)
+    raise ValueError(f"Expected an integer or a pair of integers, received {value}")
+
+
 def correct_pad(inputs_shape, kernel_size):
 
-    img_dim = 2 if tf.keras.backend.image_data_format() == "channels_first" else 1
+    img_dim = 2 if keras.backend.image_data_format() == "channels_first" else 1
     input_size = inputs_shape[img_dim : (img_dim + 2)]
     if isinstance(kernel_size, int):
         kernel_size = (kernel_size, kernel_size)
-    if input_size[0] is None:
+    if input_size[0] is None or input_size[1] is None:
         adjust = (1, 1)
     else:
         adjust = (1 - input_size[0] % 2, 1 - input_size[1] % 2)
@@ -194,7 +197,6 @@ def _make_divisible(v, divisor, min_value=None):
     if min_value is None:
         min_value = divisor
     new_v = max(min_value, int(v + divisor / 2) // divisor * divisor)
-    # Make sure that round down does not go down by more than 10%.
     if new_v < 0.9 * v:
         new_v += divisor
 
@@ -207,7 +209,6 @@ def build_atrous_mobilenetv2(net: MobileNetV2, output_stride=32):
     current_dilation_rate = 1
 
     for block in net.blocks:
-        block: InvertedResBlock = block
 
         if block.strides > 1:
             if current_os >= output_stride:

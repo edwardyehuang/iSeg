@@ -3,7 +3,7 @@
 # Copyright (c) 2024 edwardyehuang (https://github.com/edwardyehuang)
 # ===================================================================
 
-# Torch-side ground-truth dumper for TF DCNv4 parity check.
+# Torch-side ground-truth dumper for JAX DCNv4 parity checks.
 # Run with the dcnv4 conda env:
 #   python iseg/layers/dcnv4/parity_check_torch.py --out_dir /tmp/dcnv4_parity
 #

@@ -5,7 +5,7 @@ Run this in the `minimind` conda environment (has torch + safetensors):
     python iseg/nlp/minimind3/tools/extract_weights.py
 
 The resulting .npz keeps the original safetensors key names and can be
-loaded in the tf215 environment by `convert_weights.py`.
+loaded in a Keras 3/JAX environment by `convert_weights.py`.
 """
 
 import argparse

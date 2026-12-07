@@ -3,29 +3,22 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import tensorflow as tf
+import keras
 
 
-class SharedInitializer(tf.keras.initializers.Initializer):
+class SharedInitializer(keras.initializers.Initializer):
     def __init__(self, initializer, transpose_perm=None):
-
-        self.__initializer = initializer
-        self.__value = None
-
-        self.__transpose_perm = transpose_perm
+        self._initializer = initializer
+        self._value = None
+        self._transpose_perm = transpose_perm
 
     def __call__(self, shape, dtype=None, **kwargs):
-
-        if self.__value is None:
-            self.__value = self.__initializer(shape, dtype, **kwargs)
-
-        y = self.__value
-
-        if self.__transpose_perm:
-            y = tf.transpose(y, self.__transpose_perm)
-
-        return y
+        if self._value is None:
+            self._value = self._initializer(shape, dtype, **kwargs)
+        value = self._value
+        if self._transpose_perm:
+            value = keras.ops.transpose(value, self._transpose_perm)
+        return value
 
     def transpose(self, perm=None):
-
         return SharedInitializer(self, transpose_perm=perm)

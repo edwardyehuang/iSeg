@@ -1,16 +1,9 @@
-import tensorflow as tf 
 import keras
 
-from iseg.utils.version_utils import is_keras3
-
-if not is_keras3():
-    from keras.src.utils.losses_utils import ReductionV2 # type: ignore
-
 from iseg.utils.common import get_tensor_shape, get_tensor_rank
-from iseg.utils.tensor_utils import get_stable_float_dtype_for_loss
 
-class SegLossBase (keras.losses.Loss):
 
+class SegLossBase(keras.losses.Loss):
     def __init__(
         self,
         num_class=21,
@@ -22,18 +15,9 @@ class SegLossBase (keras.losses.Loss):
         from_soft_label=False,
         name=None,
     ):
-        
         if isinstance(reduction, bool):
-            if is_keras3():
-                reduction = "sum_over_batch_size" if not reduction else None
-            else:
-                reduction = ReductionV2.AUTO if not reduction else ReductionV2.NONE
-
-        super().__init__(
-            name=name,
-            reduction=reduction,
-        )
-
+            reduction = "sum_over_batch_size" if not reduction else None
+        super().__init__(name=name, reduction=reduction)
         self.num_class = num_class
         self.ignore_label = ignore_label
         self.batch_size = batch_size
@@ -41,74 +25,57 @@ class SegLossBase (keras.losses.Loss):
         self.class_weights = class_weights
         self.from_soft_label = from_soft_label
 
-
-    def call (self, y_true, y_pred):
-
+    def call(self, y_true, y_pred):
         return self.internal_call(y_true, y_pred)
 
-
-    @tf.autograph.experimental.do_not_convert
-    def internal_call (self, y_true, y_pred):
-
+    def internal_call(self, y_true, y_pred):
         if not self.from_soft_label and get_tensor_rank(y_true) == 2:
-            y_true = tf.squeeze(y_true, axis=-1)
+            y_true = keras.ops.squeeze(y_true, axis=-1)
 
         y_pred_shapes = get_tensor_shape(y_pred, return_list=True)
-
         if len(y_pred_shapes) == 2:
-            y_true = tf.expand_dims(tf.expand_dims(y_true, axis=1), axis=1)
-            y_pred = tf.expand_dims(tf.expand_dims(y_pred, axis=1), axis=1)
-        elif not (len(y_pred_shapes) == 4):
-            raise ValueError("y_pred should have shape of [batch, h, w, num_class] or [batch, num_class].")
+            y_true = keras.ops.expand_dims(keras.ops.expand_dims(y_true, 1), 1)
+            y_pred = keras.ops.expand_dims(keras.ops.expand_dims(y_pred, 1), 1)
+        elif len(y_pred_shapes) != 4:
+            raise ValueError(
+                "y_pred should have shape [batch,h,w,num_class] or [batch,num_class]"
+            )
 
         y_true, y_pred, valid_mask = self.internal_preprocess(y_true, y_pred)
-
         return self.compute_loss_forwards(y_true, y_pred, valid_mask=valid_mask)
-    
 
-    def internal_preprocess (self, y_true, y_pred):
-
-        float_dtype = get_stable_float_dtype_for_loss()
-
-        y_pred = tf.cast(y_pred, float_dtype) # [batch, h, w, num_class]
+    def internal_preprocess(self, y_true, y_pred):
+        float_dtype = "float32"
+        y_pred = keras.ops.cast(y_pred, float_dtype)
 
         if not self.from_soft_label:
-            y_true = tf.cast(y_true, tf.int32) # [batch, h, w]
-            
-            _, height, width, _ = get_tensor_shape(y_pred)
-
-            y_true = tf.cast(tf.expand_dims(y_true, axis=-1), float_dtype) # [batch, h, w, 1]
-            y_true = tf.image.resize(y_true, [height, width], method="nearest") # [batch, h, w, 1]
-            y_true = tf.cast(tf.squeeze(y_true, axis=-1), tf.int32) # [batch, h, w]
-
-            valid_mask = self.compute_valid_mask(y_true, dtype=float_dtype) # [batch, h * w]
+            y_true = keras.ops.cast(y_true, "int32")
+            height, width = y_pred.shape[1], y_pred.shape[2]
+            y_true = keras.ops.expand_dims(y_true, axis=-1)
+            if y_true.shape[1:3] != (height, width):
+                y_true = keras.ops.image.resize(
+                    y_true,
+                    size=(height, width),
+                    interpolation="nearest",
+                )
+            y_true = keras.ops.cast(keras.ops.squeeze(y_true, axis=-1), "int32")
+            valid_mask = self.compute_valid_mask(y_true, dtype=float_dtype)
         else:
-            y_true = tf.cast(y_true, float_dtype) # [batch, h, w, num_class]
+            y_true = keras.ops.cast(y_true, float_dtype)
             valid_mask = None
 
         y_true, y_pred = self.before_compute_loss_forward(y_true, y_pred)
-
         return y_true, y_pred, valid_mask
 
+    def compute_valid_mask(self, y_true, dtype=None):
+        dtype = dtype or y_true.dtype
+        valid_mask = keras.ops.cast(
+            keras.ops.not_equal(y_true, self.ignore_label), dtype
+        )
+        return keras.ops.reshape(valid_mask, (y_true.shape[0], -1))
 
-    def compute_valid_mask (self, y_true, dtype=None):
-
-        dtype = dtype if dtype is not None else y_true.dtype
-        
-        valid_mask = tf.math.not_equal(y_true, self.ignore_label) # [batch, h, w]
-        valid_mask = tf.cast(valid_mask, dtype)
-
-        batch_size = tf.shape(y_true)[0]
-
-        return tf.reshape(valid_mask, [batch_size, -1]) # [batch, h * w]
-
-
-
-    def before_compute_loss_forward (self, y_true, y_pred):
-
+    def before_compute_loss_forward(self, y_true, y_pred):
         return y_true, y_pred
-    
 
-    def compute_loss_forwards (self, y_true, y_pred, valid_mask=None):
-
-        raise NotImplementedError("compute_loss_forwards() is not implemented.")
+    def compute_loss_forwards(self, y_true, y_pred, valid_mask=None):
+        raise NotImplementedError("compute_loss_forwards() is not implemented")

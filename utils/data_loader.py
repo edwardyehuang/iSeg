@@ -1,10 +1,10 @@
+import numpy as np
 import tensorflow as tf
 
 from PIL import Image
 
 from iseg.data_process.augments.pad_to_odd_augment import pad_to_odd
 from iseg.data_process.input_norm_types import InputNormTypes
-from iseg.data_process.input_norm import normalize_input_value_range
 from iseg.data_process.mean_pixel import get_mean_pixel
 
 
@@ -23,12 +23,15 @@ def _load_label_to_tensor_internel(path_tensor):
         label_path = path_tensor.numpy()
 
     label_image = Image.open(label_path)
-    label_array = tf.keras.preprocessing.image.img_to_array(label_image, "channels_last")
+    label_array = np.asarray(label_image, dtype=np.float32)
     label_image.close()
 
+    if label_array.ndim == 2:
+        label_array = np.expand_dims(label_array, axis=-1)
+    elif label_array.ndim != 3:
+        raise ValueError(f"Unsupported label image shape: {label_array.shape}")
 
-    label_tensor = tf.convert_to_tensor(label_array)
-    label_tensor = tf.cast(label_tensor, tf.int32)
+    label_tensor = tf.convert_to_tensor(label_array, dtype=tf.int32)
 
     return label_tensor
 

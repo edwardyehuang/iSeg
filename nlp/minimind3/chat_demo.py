@@ -1,21 +1,14 @@
-"""Simple chat demo / sanity test for the ported minimind-3 Keras model.
-
-Run in the `tf215` conda environment from the segmenty repo root:
-
-    PYTHONPATH=. python iseg/nlp/minimind3/chat_demo.py
-"""
+"""Chat demo for the Keras 3/JAX MiniMind-3 model."""
 
 import argparse
 import time
-
-import tensorflow as tf
 
 from iseg.nlp.minimind3.minimind3_config import MiniMind3Config
 from iseg.nlp.minimind3.minimind3_model import MiniMind3Model
 from iseg.nlp.minimind3.minimind3_tokenizer import MiniMind3Tokenizer
 from iseg.nlp.minimind3.minimind3_generate import generate
 
-DEFAULT_WEIGHTS = "/home/edwardyehuang/weights/minimind3.h5"
+DEFAULT_WEIGHTS = "/home/edwardyehuang/weights/minimind3.weights.h5"
 DEFAULT_TOKENIZER = (
     "/share/edwardyehuang/huggingface/minimind-3/tokenizer.json"
 )

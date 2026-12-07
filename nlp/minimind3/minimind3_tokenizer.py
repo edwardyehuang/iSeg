@@ -1,18 +1,17 @@
-from tokenizers import Tokenizer
-
-
 class MiniMind3Tokenizer:
-    """Tokenizer wrapper around the standalone `tokenizers` library.
-
-    Loads the official tokenizer.json shipped with minimind-3 and reproduces
-    the chat prompt format of chat_template.jinja (single/multi-turn, no
-    tool calls, thinking disabled).
-    """
+    """Host-side wrapper around the standalone `tokenizers` package."""
 
     IM_START = "<|im_start|>"
     IM_END = "<|im_end|>"
 
     def __init__(self, tokenizer_path):
+        try:
+            from tokenizers import Tokenizer
+        except ImportError as error:
+            raise ImportError(
+                "MiniMind3Tokenizer requires the optional `tokenizers` package "
+                "on the host; the JAX model itself does not require it."
+            ) from error
         self._tokenizer = Tokenizer.from_file(tokenizer_path)
 
     def encode(self, text):
@@ -24,11 +23,7 @@ class MiniMind3Tokenizer:
         )
 
     def build_chat_prompt(self, messages, add_generation_prompt=True):
-        """Formats a list of {"role": ..., "content": ...} messages.
-
-        Matches chat_template.jinja with `open_thinking=False`: the
-        generation prompt ends with an empty `<think></think>` block.
-        """
+        """Format chat messages with thinking disabled."""
         prompt = ""
         for message in messages:
             role = message["role"]

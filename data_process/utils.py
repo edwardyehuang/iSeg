@@ -5,10 +5,8 @@
 
 import iseg.static_strings as ss
 import tensorflow as tf
-import keras
-from tensorflow.python.framework import ops
 
-from iseg.utils import resize_image
+from iseg.data_process.tf_image_utils import resize_image
 
 
 def _crop(image, offset_height, offset_width, crop_height, crop_width):
@@ -181,7 +179,7 @@ def pad_to_bounding_box(image, offset_height, offset_width, target_height, targe
         target_* arguments.
     """
 
-    with ops.name_scope(None, "pad_to_bounding_box", [image]):
+    with tf.name_scope("pad_to_bounding_box"):
         image = tf.convert_to_tensor(image, name="image")
         original_dtype = image.dtype
         if original_dtype != tf.float32 and original_dtype != tf.float64 and original_dtype != tf.bfloat16 and original_dtype != tf.float16:
@@ -410,7 +408,7 @@ def resize_to_range(
     Raises:
         ValueError: If the image is not a 3D tensor.
     """
-    with ops.name_scope(None, "resize_to_range", [image]):
+    with tf.name_scope("resize_to_range"):
         new_tensor_list = []
         min_size = tf.cast(min_size, tf.float32)
         if max_size is not None:
@@ -505,7 +503,7 @@ def resolve_shape(tensor, rank=None, scope=None):
     Returns:
         shape: The full shape of the tensor.
     """
-    with ops.name_scope(None, "resolve_shape", [tensor]):
+    with tf.name_scope("resolve_shape"):
         if rank is not None:
             shape = tensor.get_shape().with_rank(rank).as_list()
         else:

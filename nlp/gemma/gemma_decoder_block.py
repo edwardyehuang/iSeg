@@ -1,26 +1,7 @@
 # Copyright 2024 The KerasNLP Authors
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     https://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
+# Licensed under the Apache License, Version 2.0.
 
-import tensorflow as tf
 import keras
-
-from keras_nlp.src.layers.modeling.transformer_layer_utils import (
-    compute_causal_mask,
-)
-from keras_nlp.src.layers.modeling.transformer_layer_utils import (
-    merge_padding_and_attention_mask,
-)
 
 from iseg.nlp.gemma.gemma_attention import CachedGemmaAttention
 from iseg.nlp.gemma.rms_normalization import RMSNormalization
@@ -39,7 +20,6 @@ class GemmaDecoderBlock(keras.layers.Layer):
         **kwargs,
     ):
         super().__init__(**kwargs)
-
         self.intermediate_dim = intermediate_dim
         self.hidden_dim = hidden_dim
         self.num_query_heads = num_query_heads
@@ -47,13 +27,10 @@ class GemmaDecoderBlock(keras.layers.Layer):
         self.head_dim = head_dim
         self.layer_norm_epsilon = layer_norm_epsilon
         self.dropout = dropout
-
         self.pre_attention_norm = RMSNormalization(
-            epsilon=self.layer_norm_epsilon,
-            dtype=self.dtype_policy,
+            epsilon=layer_norm_epsilon, dtype=self.dtype_policy,
             name="pre_attention_norm",
         )
-
         self.attention = CachedGemmaAttention(
             head_dim=head_dim,
             num_query_heads=num_query_heads,
@@ -62,79 +39,57 @@ class GemmaDecoderBlock(keras.layers.Layer):
             dtype=self.dtype_policy,
             name="attention",
         )
-
-        if self.dropout > 0:
+        if dropout > 0:
             self.attention_dropout = keras.layers.Dropout(rate=dropout)
             self.feedforward_dropout = keras.layers.Dropout(rate=dropout)
-
         self.pre_ffw_norm = RMSNormalization(
-            epsilon=self.layer_norm_epsilon,
-            dtype=self.dtype_policy,
-            name="pre_ffw_norm",
+            epsilon=layer_norm_epsilon, dtype=self.dtype_policy, name="pre_ffw_norm"
         )
-
         self.gating_ffw = keras.layers.EinsumDense(
-            equation="btd,df->btf",
-            output_shape=(None, self.intermediate_dim // 2),
-            dtype=self.dtype_policy,
-            name="ffw_gating",
+            "btd,df->btf", output_shape=(None, intermediate_dim // 2),
+            dtype=self.dtype_policy, name="ffw_gating",
         )
-
         self.gating_ffw_2 = keras.layers.EinsumDense(
-            equation="btd,df->btf",
-            output_shape=(None, self.intermediate_dim // 2),
-            dtype=self.dtype_policy,
-            name="ffw_gating_2",
+            "btd,df->btf", output_shape=(None, intermediate_dim // 2),
+            dtype=self.dtype_policy, name="ffw_gating_2",
         )
-
         self.ffw_linear = keras.layers.EinsumDense(
-            equation="btf,fd->btd",
-            output_shape=(None, self.hidden_dim),
-            dtype=self.dtype_policy,
-            name="ffw_linear",
+            "btf,fd->btd", output_shape=(None, hidden_dim),
+            dtype=self.dtype_policy, name="ffw_linear",
         )
 
     def build(self, input_shape):
         self.pre_attention_norm.build(input_shape)
         self.attention.build(input_shape)
-
-        shape = input_shape
-        self.pre_ffw_norm.build(shape)
-        self.gating_ffw.build(shape)
-        self.gating_ffw_2.build(shape)
-
-        shape = self.gating_ffw.compute_output_shape(shape)
-        self.ffw_linear.build(shape)
+        self.pre_ffw_norm.build(input_shape)
+        self.gating_ffw.build(input_shape)
+        self.gating_ffw_2.build(input_shape)
+        self.ffw_linear.build(self.gating_ffw.compute_output_shape(input_shape))
         self.built = True
 
     def compute_output_shape(self, input_shape):
-        # Isometric
         return input_shape
 
     def _compute_attention_mask(
         self, x, padding_mask, cache, cache_update_index
     ):
-        decoder_mask = merge_padding_and_attention_mask(
-            inputs=x, padding_mask=padding_mask, attention_mask=None
+        output_length = keras.ops.shape(x)[1]
+        input_length = (
+            keras.ops.shape(cache)[2] if cache is not None else output_length
         )
-        batch_size = tf.shape(x)[0]
-        input_length = output_length = tf.shape(x)[1]
-        if cache is not None:
-            input_length = tf.shape(cache)[2]
-
-        causal_mask = compute_causal_mask(
-            batch_size=batch_size,
-            input_length=input_length,
-            output_length=output_length,
-            cache_index=cache_update_index,
+        query_positions = keras.ops.arange(output_length)[:, None] + keras.ops.cast(
+            cache_update_index, "int32"
         )
-
-        if decoder_mask is not None:
-            causal_mask = tf.cast(causal_mask, decoder_mask.dtype)
-            return tf.minimum(decoder_mask, causal_mask)
-        
+        key_positions = keras.ops.arange(input_length)[None, :]
+        causal_mask = key_positions <= query_positions
+        causal_mask = keras.ops.broadcast_to(
+            causal_mask[None, :, :],
+            (keras.ops.shape(x)[0], output_length, input_length),
+        )
+        if padding_mask is not None:
+            padding_mask = keras.ops.cast(padding_mask, "bool")[:, None, :]
+            causal_mask = keras.ops.logical_and(causal_mask, padding_mask)
         return causal_mask
-        
 
     def call(
         self,
@@ -142,52 +97,44 @@ class GemmaDecoderBlock(keras.layers.Layer):
         padding_mask=None,
         cache=None,
         cache_update_index=0,
+        training=False,
     ):
         normalized_x = self.pre_attention_norm(x)
         attention_mask = self._compute_attention_mask(
             normalized_x, padding_mask, cache, cache_update_index
         )
+        attention = self.attention(
+            normalized_x,
+            attention_mask=attention_mask,
+            cache=cache,
+            cache_update_index=cache_update_index,
+            training=training,
+        )
         if cache is not None:
-            attention, new_cache = self.attention(
-                normalized_x,
-                attention_mask=attention_mask,
-                cache=cache,
-                cache_update_index=cache_update_index,
-            )
-        else:
-            attention = self.attention(
-                normalized_x,
-                attention_mask=attention_mask,
-            )
-
+            attention, new_cache = attention
         if self.dropout:
-            attention = self.attention_dropout(attention)
-
+            attention = self.attention_dropout(attention, training=training)
         attention_x = x + attention
         normalized_x = self.pre_ffw_norm(attention_x)
-
         x1 = self.gating_ffw(normalized_x)
         x2 = self.gating_ffw_2(normalized_x)
         x = keras.activations.gelu(x1, approximate=True) * x2
         x = self.ffw_linear(x)
-
+        if self.dropout:
+            x = self.feedforward_dropout(x, training=training)
         x = x + attention_x
-
         if cache is not None:
             return x, new_cache
         return x
 
     def get_config(self):
-        config = super().get_config()
-        config.update(
-            {
-                "hidden_dim": self.hidden_dim,
-                "intermediate_dim": self.intermediate_dim,
-                "head_dim": self.head_dim,
-                "num_query_heads": self.num_query_heads,
-                "num_key_value_heads": self.num_key_value_heads,
-                "layer_norm_epsilon": self.layer_norm_epsilon,
-                "dropout": self.dropout,
-            }
-        )
-        return config
+        return {
+            **super().get_config(),
+            "hidden_dim": self.hidden_dim,
+            "intermediate_dim": self.intermediate_dim,
+            "head_dim": self.head_dim,
+            "num_query_heads": self.num_query_heads,
+            "num_key_value_heads": self.num_key_value_heads,
+            "layer_norm_epsilon": self.layer_norm_epsilon,
+            "dropout": self.dropout,
+        }

@@ -21,8 +21,10 @@ class RandomCropAugment(DataAugmentationBase):
 
         if label is not None:
             image, label = dataprocess.random_crop([image, label], self.crop_height, self.crop_width)
+            label.set_shape([self.crop_height, self.crop_width, label.shape[-1]])
+        else:
+            image = dataprocess.random_crop([image], self.crop_height, self.crop_width)[0]
 
         image.set_shape([self.crop_height, self.crop_width, 3])
-        label.set_shape([self.crop_height, self.crop_width, label.shape[-1]])
 
         return image, label

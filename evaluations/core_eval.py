@@ -3,40 +3,112 @@
 # Copyright (c) 2026 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import tensorflow as tf
 import keras
+import numpy as np
+import tensorflow as tf
 
-from tqdm import tqdm
-
-from iseg.metrics.mean_iou import MeanIOU
+from iseg.core_model import SegBase
 from iseg.metrics.finalizable_metric import FinalizableMetric
-
-from iseg.core_model import SegFoundation
-
-from iseg.losses.catecrossentropy_ignore_label import catecrossentropy_ignore_label_loss
-from iseg.metrics.seg_metric_wrapper import SegMetricWrapper
-
 from iseg.utils.model_utils import create_compiled_model
 
 
+def _iter_metrics(metrics):
+    if metrics is None:
+        return
+    if isinstance(metrics, dict):
+        for value in metrics.values():
+            yield from _iter_metrics(value)
+        return
+    if isinstance(metrics, (list, tuple)):
+        for value in metrics:
+            yield from _iter_metrics(value)
+        return
+    yield metrics
+    nested = getattr(metrics, "metric", None)
+    if nested is not None:
+        yield from _iter_metrics(nested)
+
+
+def _add_pre_compute_fns(metrics, pre_compute_fns):
+    for metric in _iter_metrics(metrics):
+        add_pre_compute = getattr(metric, "add_pre_compute_fn", None)
+        if add_pre_compute is not None:
+            for pre_compute_fn in pre_compute_fns or []:
+                add_pre_compute(pre_compute_fn)
+
+
+def _request_finalize(metrics):
+    for metric in _iter_metrics(metrics):
+        if isinstance(metric, FinalizableMetric):
+            metric.request_finalize()
+
+
+def _float_logs(logs):
+    return {name: float(np.asarray(value)) for name, value in logs.items()}
+
+
 class _FinalizePanopticMetrics(keras.callbacks.Callback):
-    """Requests AP finalization after the last eval batch.
-
-    Keras already knows the total step count, so metrics do not need an
-    image count or an attribute patched onto the model. At batch end all
-    records are present and lazy metric containers are built, even when the
-    evaluation consists of a single batch. Keras computes the final metric
-    results after this callback.
-    """
-
     def on_test_batch_end(self, step, logs=None):
         steps = self.params.get("steps")
         if steps is None or step + 1 != steps:
             return
+        _request_finalize(self.model.metrics)
 
-        for metric in self.model.compiled_metrics.metrics:
-            if isinstance(metric, FinalizableMetric):
-                metric.request_finalize()
+
+def _evaluate_panoptic(
+    model,
+    ds,
+    steps,
+    metrics,
+    additional_callbacks=None,
+):
+    if steps <= 0:
+        raise ValueError("Panoptic evaluation requires at least one complete batch")
+
+    callbacks = list(additional_callbacks or [])
+    for callback in callbacks:
+        callback.set_model(model)
+        callback.set_params({"steps": steps, "verbose": 1})
+        callback.on_test_begin({})
+
+    progress = keras.utils.Progbar(steps, verbose=1)
+    losses = []
+    iterator = iter(ds)
+    for step in range(steps):
+        x, y, sample_weight = keras.utils.unpack_x_y_sample_weight(next(iterator))
+        x = tf.nest.map_structure(np.asarray, x)
+        y = tf.nest.map_structure(np.asarray, y)
+        if sample_weight is not None:
+            sample_weight = tf.nest.map_structure(np.asarray, sample_weight)
+        for callback in callbacks:
+            callback.on_test_batch_begin(step, {})
+
+        y_pred = model.predict_on_batch(x)
+        if isinstance(y_pred, dict) and not isinstance(y, (dict, list, tuple)):
+            loss_y = {key: y for key in y_pred}
+        elif isinstance(y_pred, (list, tuple)) and not isinstance(y, (list, tuple)):
+            loss_y = [y for _ in y_pred]
+        else:
+            loss_y = y
+        loss = model.compute_loss(
+            x, loss_y, y_pred, sample_weight=sample_weight, training=False
+        )
+        losses.append(float(np.asarray(loss)))
+
+        if step + 1 == steps:
+            _request_finalize(metrics)
+        logs = model.compute_metrics(x, y, y_pred, sample_weight=sample_weight)
+        logs["loss"] = loss
+        float_logs = _float_logs(logs)
+        progress.update(step + 1, list(float_logs.items()))
+        for callback in callbacks:
+            callback.on_test_batch_end(step, float_logs)
+
+    results = _float_logs(model.get_metrics_result())
+    results["loss"] = float(np.mean(losses))
+    for callback in callbacks:
+        callback.on_test_end(results)
+    return results
 
 
 def evaluate(
@@ -49,58 +121,65 @@ def evaluate(
     scale_rates=[0.5, 0.75, 1.0, 1.25, 1.5, 1.75],
     flip=True,
     val_image_count=0,
-    pre_compute_fns=[],
+    pre_compute_fns=None,
     additional_callbacks=None,
+    model_helper=None,
+    jit_compile=True,
 ):
-
-    if not isinstance(model, SegFoundation):
-        raise ValueError("ALl model must based on SegFoundation")
+    if not isinstance(model, SegBase):
+        raise TypeError("model must inherit from SegBase")
 
     model.inference_configs.scale_rates = scale_rates
     model.inference_configs.flip = flip
-    model.inference_configs.use_cpu_cache = True
-
-    ds = prepare_dataset(distribute_strategy, data, batch_size, val_image_count=val_image_count, use_mesh=getattr(distribute_strategy, "_mesh", None) is not None)
+    model.inference_configs.use_cpu_cache = False
+    ds = prepare_dataset(distribute_strategy, data, batch_size)
+    panoptic_eval = bool(getattr(model, "panoptic_eval", False))
+    metrics_config = None
+    if panoptic_eval:
+        metrics_config = model.custom_metrics(num_class, ignore_label)
+        _add_pre_compute_fns(metrics_config, pre_compute_fns)
 
     with distribute_strategy.scope():
-        model : keras.Model = create_compiled_model(
+        model = create_compiled_model(
             model=model,
             num_class=num_class,
             ignore_label=ignore_label,
             batch_size=batch_size,
-            jit_compile=False,
+            jit_compile=jit_compile,
+            metrics_config=metrics_config,
         )
+        if model_helper is not None:
+            model_helper.restore_pending_checkpoint()
 
-    print(f"Total eval steps = Total image count {val_image_count} // batch size {batch_size} = {val_image_count // batch_size}")
+    if not panoptic_eval:
+        _add_pre_compute_fns(model.metrics, pre_compute_fns)
 
-    model.evaluate(
-        ds, 
-        batch_size=batch_size, 
-        verbose=1, 
-        steps=val_image_count // batch_size,
-        use_multiprocessing=True,
-        workers=batch_size * 2,
+    steps = val_image_count // batch_size
+    print(
+        f"Total eval steps = Total image count {val_image_count} "
+        f"// batch size {batch_size} = {steps}"
+    )
+    if panoptic_eval:
+        return _evaluate_panoptic(
+            model,
+            ds,
+            steps,
+            metrics_config,
+            additional_callbacks=additional_callbacks,
+        )
+    return model.evaluate(
+        ds,
+        verbose=1,
+        steps=steps,
         callbacks=[
             _FinalizePanopticMetrics(),
             *(additional_callbacks or []),
         ],
+        return_dict=True,
     )
 
 
-
 def prepare_dataset(distribute_strategy, data, batch_size=16, val_image_count=0, use_mesh=False):
-
-    AUTOTUNE = tf.data.experimental.AUTOTUNE
-
-    ds = data
-    # ds = ds.repeat()
-    ds = ds.batch(batch_size, drop_remainder=use_mesh)
-
-    if not use_mesh:
-        options = tf.data.Options()
-        options.experimental_distribute.auto_shard_policy = tf.data.experimental.AutoShardPolicy.DATA
-        ds = ds.with_options(options)
-
-    ds = ds.prefetch(buffer_size=AUTOTUNE)
-
-    return ds
+    del distribute_strategy, val_image_count, use_mesh
+    ds = data.batch(batch_size, drop_remainder=False)
+    return ds.prefetch(tf.data.experimental.AUTOTUNE)

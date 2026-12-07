@@ -1,48 +1,25 @@
-# This code is motified from https://github.com/RuaHU/keras_DCNv2
-# Now support full XLA JIT compilation
-
-import tensorflow as tf
 import keras
 
-from iseg.distribution.distribution_utils import is_tpu_context
-from iseg.utils import get_tensor_shape
-from iseg.utils.version_utils import is_keras3
 from iseg.utils.value_utils import values_to_tuple_2d
-from iseg.utils.keras3_utils import Keras3_Layer_Wrapper
 
-# This code is motified from https://github.com/RuaHU/keras_DCNv2
-# Now support full XLA JIT compilation
-#
-# This is the reference ("fallback") implementation. Use
-# iseg.layers.dcnv2.DCNv2 (implementation="flash"/"fallback") for the
-# auto-selected interface; DCNv2_Flash is the faster XLA rewrite.
 
-import tensorflow as tf
-import keras
-
-from iseg.utils import get_tensor_shape
-from iseg.utils.version_utils import is_keras3
-from iseg.utils.value_utils import values_to_tuple_2d
-from iseg.utils.keras3_utils import Keras3_Layer_Wrapper
-
-class DCNv2_Base(Keras3_Layer_Wrapper):
+class DCNv2_Base(keras.layers.Layer):
     def __init__(
-        self, filters, 
+        self,
+        filters,
         kernel_size,
         dilation_rate=1,
         use_bias=True,
-        kernel_initializer='glorot_uniform',
-        bias_initializer='zeros',
+        kernel_initializer="glorot_uniform",
+        bias_initializer="zeros",
         kernel_regularizer=None,
         bias_regularizer=None,
         use_custom_offset=False,
         activation=None,
         use_jit_compile=False,
-        **kwargs
+        **kwargs,
     ):
-        
         super().__init__(**kwargs)
-        
         self.filters = filters
         self.kernel_size = values_to_tuple_2d(kernel_size)
         self.stride = (1, 1, 1, 1)
@@ -53,245 +30,160 @@ class DCNv2_Base(Keras3_Layer_Wrapper):
         self.bias_initializer = bias_initializer
         self.kernel_regularizer = kernel_regularizer
         self.bias_regularizer = bias_regularizer
-
         self.use_custom_offset = use_custom_offset
-
         self.activation = keras.activations.get(activation)
-
-        if is_keras3() or is_tpu_context():
-            use_jit_compile = False
-        
         self.use_jit_compile = use_jit_compile
 
-
     def build(self, input_shape):
-        
         if self.use_custom_offset:
             input_channels = input_shape[0][-1]
         else:
             input_channels = input_shape[-1]
 
         self.kernel = self.add_weight(
-            name='kernel',
+            name="kernel",
             shape=self.kernel_size + (input_channels, self.filters),
             initializer=self.kernel_initializer,
             regularizer=self.kernel_regularizer,
             trainable=True,
-            dtype='float32',
+            dtype="float32",
         )
-        
         if self.use_bias:
             self.bias = self.add_weight(
-                name='bias',
+                name="bias",
                 shape=(self.filters,),
                 initializer=self.bias_initializer,
                 regularizer=self.bias_regularizer,
                 trainable=True,
-                dtype='float32',
+                dtype="float32",
             )
-        
-        #[kh, kw, ic, 3 * groups * kh, kw]--->3 * groups * kh * kw = oc [output channels]
         self.offset_kernel = self.add_weight(
-            name='offset_kernel',
-            shape=self.kernel_size + (input_channels, 3 * self.deformable_groups * self.kernel_size[0] * self.kernel_size[1]), 
-            initializer='zeros',
+            name="offset_kernel",
+            shape=self.kernel_size
+            + (
+                input_channels,
+                3 * self.deformable_groups * self.kernel_size[0] * self.kernel_size[1],
+            ),
+            initializer="zeros",
             trainable=True,
-            dtype='float32'
+            dtype="float32",
         )
-        
         self.offset_bias = self.add_weight(
-            name='offset_bias',
+            name="offset_bias",
             shape=(3 * self.kernel_size[0] * self.kernel_size[1] * self.deformable_groups,),
-            initializer='zeros',
+            initializer="zeros",
             trainable=True,
-            dtype='float32',
+            dtype="float32",
         )
 
         self.ks = self.kernel_size[0] * self.kernel_size[1]
-        self.ph, self.pw = (self.kernel_size[0] - 1) // 2, (self.kernel_size[1] - 1) // 2
-
-        with tf.init_scope(): # Building time constant tensor initialization in keras 3 must force eager execution
-            self.phw = tf.constant([self.ph, self.pw], dtype = 'int32')
-            self.patch_yx = tf.stack(tf.meshgrid(tf.range(-self.phw[1], self.phw[1] + 1), tf.range(-self.phw[0], self.phw[0] + 1))[::-1], axis = -1)
-            self.patch_yx = tf.reshape(self.patch_yx, [-1, 2])
-
+        self.ph = (self.kernel_size[0] - 1) // 2
+        self.pw = (self.kernel_size[1] - 1) // 2
+        self._patch_y = [p // self.kernel_size[1] - self.ph for p in range(self.ks)]
+        self._patch_x = [p % self.kernel_size[1] - self.pw for p in range(self.ks)]
         super().build(input_shape)
 
-
-    @tf.function(jit_compile=True, autograph=False)
-    def _xla_forward(self, x, offset):
-        return self._forward(x, offset)
-    
-
     def _forward(self, x, offset):
-
-        #x: [B, H, W, C]
-        #offset: [B, H, W, ic] convx [kh, kw, ic, 3 * groups * kh * kw] ---> [B, H, W, 3 * groups * kh * kw]
-
-        offset_kernel = tf.cast(self.offset_kernel, offset.dtype)
-        offset_bias = tf.cast(self.offset_bias, offset.dtype)
-        offset = tf.nn.conv2d(
-            offset, 
-            offset_kernel, 
-            strides=self.stride, 
-            padding="SAME",
-            dilations=self.dilation,
+        offset = keras.ops.conv(
+            offset,
+            keras.ops.cast(self.offset_kernel, offset.dtype),
+            strides=1,
+            padding="same",
+            dilation_rate=self.dilation,
         )
-        offset = tf.add(offset, offset_bias, name="offset.add.bias")
+        offset = offset + keras.ops.cast(self.offset_bias, offset.dtype)
+        bs, ih, iw, ic = x.shape
+        compute_dtype = "float64" if offset.dtype == "float64" else "float32"
 
-        bs, ih, iw, ic = get_tensor_shape(x)
+        oyox = keras.ops.cast(offset[..., : 2 * self.ks], compute_dtype)
+        oyox = keras.ops.reshape(oyox, (bs, ih, iw, self.ks, 2))
+        mask = keras.ops.sigmoid(
+            keras.ops.cast(offset[..., 2 * self.ks :], compute_dtype)
+        )
+        grid_y = (
+            keras.ops.arange(ih, dtype=compute_dtype)[:, None]
+            + keras.ops.convert_to_tensor(self._patch_y, dtype=compute_dtype)[None, :]
+            + self.ph
+        )
+        grid_x = (
+            keras.ops.arange(iw, dtype=compute_dtype)[:, None]
+            + keras.ops.convert_to_tensor(self._patch_x, dtype=compute_dtype)[None, :]
+            + self.pw
+        )
+        pos_y = grid_y[None, :, None, :] + oyox[..., 0]
+        pos_x = grid_x[None, None, :, :] + oyox[..., 1]
 
-        ih1 = tf.add(ih, 1, name="ih.add.1")
-        iw1 = tf.add(iw, 1, name="iw.add.1")
+        ih_pad = ih + 2 * self.ph
+        iw_pad = iw + 2 * self.pw
+        y_max = float(ih_pad - 1)
+        x_max = float(iw_pad - 1)
+        iy0 = keras.ops.floor(pos_y)
+        ix0 = keras.ops.floor(pos_x)
+        iy1 = keras.ops.clip(iy0 + 1.0, 0.0, y_max)
+        ix1 = keras.ops.clip(ix0 + 1.0, 0.0, x_max)
+        iy0 = keras.ops.clip(iy0, 0.0, y_max)
+        ix0 = keras.ops.clip(ix0, 0.0, x_max)
+        pos_y = keras.ops.clip(pos_y, 0.0, y_max)
+        pos_x = keras.ops.clip(pos_x, 0.0, x_max)
 
-        ih1_iw1 = tf.stack([ih1, iw1], axis=0)
+        dy0 = pos_y - iy0
+        dy1 = iy1 - pos_y
+        dx0 = pos_x - ix0
+        dx1 = ix1 - pos_x
+        weights = [
+            mask * (dy0 * dx0),
+            mask * (dy0 * dx1),
+            mask * (dy1 * dx0),
+            mask * (dy1 * dx1),
+        ]
+        corner_iy = [iy1, iy1, iy0, iy0]
+        corner_ix = [ix1, ix0, ix1, ix0]
 
-        #[B, H, W, 18], [B, H, W, 9]
-        oyox, mask = offset[..., :2 * self.ks], offset[..., 2 * self.ks:]
+        x = keras.ops.pad(
+            x,
+            ((0, 0), (self.ph, self.ph), (self.pw, self.pw), (0, 0)),
+        )
+        x_flat = keras.ops.reshape(x, (bs * ih_pad * iw_pad, ic))
+        batch_index = (
+            keras.ops.arange(bs, dtype="int32")[:, None, None, None]
+            * (ih_pad * iw_pad)
+        )
+        map_all = keras.ops.zeros((bs, ih, iw, self.ks, ic), dtype=x.dtype)
+        for corner in range(4):
+            indices = (
+                keras.ops.cast(corner_iy[corner], "int32") * iw_pad
+                + keras.ops.cast(corner_ix[corner], "int32")
+                + batch_index
+            )
+            gathered = keras.ops.take(x_flat, indices, axis=0)
+            weight = keras.ops.cast(weights[corner], gathered.dtype)
+            map_all = map_all + gathered * weight[..., None]
 
-        oyox = tf.reshape(oyox, [bs, ih, iw, self.ks, 2])
-
-        mask = tf.nn.sigmoid(mask)
-        #[H, W, 2]
-        grid_yx = tf.stack(tf.meshgrid(tf.range(iw), tf.range(ih))[::-1], axis=-1)
-        #[1, H, W, 9, 2]
-        grid_yx = tf.reshape(grid_yx, [1, ih, iw, 1, 2]) 
-        grid_yx = tf.add(grid_yx, self.phw, name="grid_yx.add.phw")
-        grid_yx = tf.add(grid_yx, self.patch_yx, name="grid_yx.add.patch_yx")
-
-        #[B, H, W, 9, 2]
-        grid_yx = tf.add(tf.cast(grid_yx, oyox.dtype), oyox, name="grid.add.oyox")
-
-        grid_iy0ix0 = tf.floor(grid_yx)
-        grid_iy1ix1 = tf.clip_by_value(
-            tf.add(grid_iy0ix0, tf.ones_like(grid_iy0ix0), name="grid_iy0ix0.add.ones"), 
-            0, 
-            tf.cast(ih1_iw1, dtype=grid_iy0ix0.dtype)
-        ) # 
-
-        #[B, H, W, 9, 1] * 2
-        grid_iy1, grid_ix1 = tf.split(grid_iy1ix1, 2, axis=4)
-        grid_iy0ix0 = tf.clip_by_value(grid_iy0ix0, 0, tf.cast(ih1_iw1, dtype=grid_iy0ix0.dtype))
-        grid_iy0, grid_ix0 = tf.split(grid_iy0ix0, 2, axis=4)
-
-        grid_yx = tf.clip_by_value(grid_yx, 0, tf.cast(ih1_iw1, dtype=grid_yx.dtype))
-
-        #[B, H, W, 9, 4, 1]
-        batch_index = tf.tile(tf.reshape(tf.range(bs), [bs, 1, 1, 1, 1, 1]), [1, ih, iw, self.ks, 4, 1])
-
-        
-        grid = tf.concat(
-            [grid_iy1ix1, grid_iy1, grid_ix0, grid_iy0, grid_ix1, grid_iy0ix0], 
-            axis=-1,
-            name="all.grid.concat0",
-        ) # [B, H, W, 9, 8]
-        
-        #[B, H, W, 9, 4, 2]
-        grid = tf.reshape(grid, [bs, ih, iw, self.ks, 4, 2])
-        
-
-        grid = tf.concat([batch_index, tf.cast(grid, tf.int32)], axis=-1, name="grid.concat.batch.index") # [B, H, W, 9, 4, 3]
-
-        diff_grid_0 = grid_yx - grid_iy0ix0 # [B, H, W, 9, 2]
-        diff_grid_1 = grid_iy1ix1 - grid_yx # [B, H, W, 9, 2]
-
-        diff_grid_0_0, diff_grid_0_1 = tf.unstack(diff_grid_0, 2, axis=-1) # [B, H, W, 9]
-        diff_grid_1_0, diff_grid_1_1 = tf.unstack(diff_grid_1, 2, axis=-1) # [B, H, W, 9]
-
-        diff_grid_concat = tf.stack([diff_grid_0_0, diff_grid_0_1, diff_grid_1_0, diff_grid_1_1], axis=-1, name="diff.grid.stack") # [B, H, W, 9, 4]
-
-        #[B, H, W, 9, 2, 2]
-        delta = tf.reshape(diff_grid_concat, [bs, ih, iw, self.ks, 2, 2]) # [B, H, W, 9, 2, 2]
-
-        w0, w1 = tf.unstack(delta, 2, axis=-1) # [B, H, W, 9, 2], [B, H, W, 9, 2]
-        w0 = tf.expand_dims(w0, axis=-1) # [B, H, W, 9, 2, 1]
-        w1 = tf.expand_dims(w1, axis=-2) # [B, H, W, 9, 1, 2]
-
-        w = w0 * w1 # [B, H, W, 9, 2, 2]
-
-        #[B, H+2, W+2, C]
-        x = tf.pad(x, [[0, 0], [int(self.ph), int(self.ph)], [int(self.pw), int(self.pw)], [0, 0]])
-        
-        mask = tf.expand_dims(mask, axis=-1) # [B, H, W, 9, 1]
-        mask = tf.unstack(mask, self.ks, axis=3) # [B, H, W, 1] * 9
-
-        w = tf.reshape(w, [bs, ih, iw, self.ks, 4]) # [B, H, W, 9, 4]
-        w = tf.unstack(w, self.ks, axis=3) # [B, H, W, 4] * 9
-                       
-        map_bilinear = [None] * self.ks
-
-        grid = tf.transpose(grid, [3, 0, 1, 2, 4, 5]) # [9, B, H, W, 4, 3]
-
-        for i in range(self.ks):
-
-            _map_sample = tf.gather_nd(x, grid[i]) # [B, H, W, 4, C]
-            _w = w[i] # [B, H, W, 4]
-            _w = tf.expand_dims(_w, axis=-2) # [B, H, W, 1, 4]
-            _mask = mask[i] # [B, H, W, 1]
-
-            _map_bilinear = tf.matmul(_w, _map_sample) # [B, H, W, 1, C]
-            _map_bilinear = tf.squeeze(_map_bilinear, axis=-2)
-
-            _map_bilinear = tf.multiply(_map_bilinear, _mask) # [B, H, W, C]
-
-            map_bilinear[i] = _map_bilinear
-
-        map_bilinear = tf.stack(map_bilinear, axis=-2) # [B, H, W, 9, C]
-
-        #[B, H, W, 9*C]
-        map_all = tf.reshape(map_bilinear, [bs, ih, iw, self.ks * ic]) # [B, H, W, 9*C], 9 = ks
-
-        final_kernel = tf.cast(self.kernel, map_all.dtype) # [kh, kw, C, OC]
-
-        '''
-        final_kernel = tf.reshape(final_kernel, [1, 1, -1, self.filters]) # [1, 1, kh*kw*C, OC] = [1, 1, 9*C, OC]
-
-        output = tf.nn.conv2d(
-            map_all, 
-            final_kernel, 
-            strides=self.stride, 
-            padding='SAME',
-            dilations=self.dilation,
-        ) # [B, H, W, OC]
-        '''
-
-        final_kernel = tf.reshape(final_kernel, [1, self.ks * ic, self.filters]) # [1, kh*kw*C, OC] = [1, 9*C, OC]
-        final_kernel = tf.broadcast_to(final_kernel, [bs, self.ks * ic, self.filters]) # [B, kh*kw*C, OC] = [B, 9*C, OC]
-        map_all = tf.reshape(map_all, [bs, ih * iw, self.ks * ic]) # [B, H*W, 9*C]
-        output = tf.matmul(map_all, final_kernel) # [B, H*W, OC]
-        output = tf.reshape(output, [bs, ih, iw, self.filters]) # [B, H, W, OC]
-
-
+        map_all = keras.ops.reshape(map_all, (bs * ih * iw, self.ks * ic))
+        final_kernel = keras.ops.reshape(
+            keras.ops.cast(self.kernel, map_all.dtype),
+            (self.ks * ic, self.filters),
+        )
+        output = keras.ops.matmul(map_all, final_kernel)
+        output = keras.ops.reshape(output, (bs, ih, iw, self.filters))
         if self.use_bias:
-            output = tf.add(output, tf.cast(self.bias, output.dtype), name="output.add.bias")
+            output = output + keras.ops.cast(self.bias, output.dtype)
+        return self.activation(output)
 
-        output = self.activation(output)
-
-        return output
-        
-        
     def call(self, inputs, training=None):
-
+        del training
         if self.use_custom_offset:
             x, offset = tuple(inputs)
         else:
             x = offset = inputs
-
-        if self.use_jit_compile:
-            return self._xla_forward(x, offset)
-
         return self._forward(x, offset)
-        
-        
-    def compute_output_shape(self, input_shape):
 
+    def compute_output_shape(self, input_shape):
         if self.use_custom_offset:
             input_shape = input_shape[0]
-
         return tuple(input_shape[:-1]) + (self.filters,)
 
     def get_config(self):
-
         config = {
             "filters": self.filters,
             "kernel_size": self.kernel_size,
@@ -305,7 +197,4 @@ class DCNv2_Base(Keras3_Layer_Wrapper):
             "activation": keras.activations.serialize(self.activation),
             "use_jit_compile": self.use_jit_compile,
         }
-
-        base_config = super().get_config()
-
-        return dict(list(base_config.items()) + list(config.items()))
+        return {**super().get_config(), **config}

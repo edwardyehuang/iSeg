@@ -3,24 +3,19 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import tensorflow as tf
+import keras
 
 from iseg.modelhelper import ModelHelper
 
 
-class CheckpointSaver(tf.keras.callbacks.Callback):
+class CheckpointSaver(keras.callbacks.OrbaxCheckpoint):
     def __init__(self, model_helper: ModelHelper):
-
-        super().__init__()
-
-        self.model_helper = model_helper
-
-    def on_epoch_end(self, epoch, logs={}):
-        self._save_ckpt()
-
-    def _save_ckpt(self):
-
-        path = self.model_helper.save_checkpoint()
-        print()
-        print("Checkpoint is saved to ", path)
-        print()
+        if model_helper.checkpoint_dir is None:
+            raise ValueError("checkpoint_dir is required for CheckpointSaver")
+        super().__init__(
+            directory=model_helper.checkpoint_dir,
+            save_freq="epoch",
+            save_weights_only=False,
+            save_on_background=True,
+            max_to_keep=model_helper.max_to_keep,
+        )

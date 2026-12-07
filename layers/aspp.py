@@ -1,10 +1,9 @@
-import tensorflow as tf
+import keras
 
 from iseg.layers.model_builder import ImageLevelBlock, ConvNormAct
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
 
 
-class AtrousSpatialPyramidPooling(Keras3_Model_Wrapper):
+class AtrousSpatialPyramidPooling(keras.Model):
     def __init__(
         self, 
         filters=256, 
@@ -67,6 +66,6 @@ class AtrousSpatialPyramidPooling(Keras3_Model_Wrapper):
         for i in range(len(self.asp_convs)):
             results.append(self.asp_convs[i](inputs, training=training))
 
-        results = tf.concat(results, axis=-1)
+        results = keras.ops.concatenate(results, axis=-1)
 
         return results

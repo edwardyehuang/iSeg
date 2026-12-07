@@ -7,7 +7,7 @@ import tensorflow as tf
 import iseg.data_process.utils as dataprocess
 
 from iseg.data_process.augments.data_augment_base import DataAugmentationBase
-from iseg.utils.common import get_tensor_shape
+from iseg.data_process.tf_image_utils import get_tensor_shape
 
 
 class ResizeAugment(DataAugmentationBase):

@@ -9,9 +9,10 @@ from iseg.data_process.augments.data_augment_base import DataAugmentationBase, r
 
 
 class RandomJEPGQualityAugment(DataAugmentationBase):
-    def __init__(self, name=None):
+    def __init__(self, execute_prob=0.5, name=None):
 
         super().__init__(name=name)
+        self.execute_prob = execute_prob
 
 
     def call(self, image, label):

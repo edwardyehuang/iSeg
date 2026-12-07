@@ -3,29 +3,14 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import functools
-from distutils.version import LooseVersion
-
-import tensorflow as tf
 import keras
 
-from iseg.utils.version_utils import is_keras3
-from iseg.layers.stable_sync_bn import StableSyncBatchNormalization
-
-
-if not is_keras3():
-    SyncBatchNormalization = functools.partial(
-        keras.layers.BatchNormalization, 
-        synchronized=True
-    )
-else:
-    SyncBatchNormalization = functools.partial(
-        keras.layers.BatchNormalization, 
-        synchronized=True
-    )
-
-
+from iseg.layers.stable_sync_bn import (
+    StableSyncBatchNormalization,
+    SyncBatchNormalization,
+)
 from iseg.layers.groupnorm import GroupNormalization
+
 
 GLOBAL = "global"
 BATCH_NORM = "batch_norm"
@@ -35,8 +20,7 @@ GROUP_NROM = "group_norm"
 
 
 def global_norm_method():
-
-    return SYNC_BATCH_NORM
+    return BATCH_NORM
 
 
 def normalization(
@@ -57,71 +41,36 @@ def normalization(
     method=GLOBAL,
     trainable=True,
     name: str = None,
-    **kwargs
+    **kwargs,
 ):
-
-    if method == GLOBAL or method == None:
+    if method == GLOBAL or method is None:
         method = global_norm_method()
+    kwargs.pop("synchronized", None)
+    common_kwargs = dict(
+        axis=axis,
+        momentum=momentum,
+        epsilon=epsilon,
+        center=center,
+        scale=scale,
+        beta_initializer=beta_initializer,
+        gamma_initializer=gamma_initializer,
+        moving_mean_initializer=moving_mean_initializer,
+        moving_variance_initializer=moving_variance_initializer,
+        beta_regularizer=beta_regularizer,
+        gamma_regularizer=gamma_regularizer,
+        beta_constraint=beta_constraint,
+        gamma_constraint=gamma_constraint,
+        trainable=trainable,
+        name=name or BATCH_NORM,
+        **kwargs,
+    )
 
-    if method == BATCH_NORM:
-        name = name if name is not None else BATCH_NORM
-
-        if LooseVersion(tf.version.VERSION) >= LooseVersion("2.13.0"):
-            kwargs["synchronized"] = False
-
-        print(f"No synchronized batch normalization for {name}")
-            
-        return tf.keras.layers.BatchNormalization(
-            axis=axis,
-            momentum=momentum,
-            epsilon=epsilon,
-            center=center,
-            scale=scale,
-            beta_initializer=beta_initializer,
-            gamma_initializer=gamma_initializer,
-            moving_mean_initializer=moving_mean_initializer,
-            moving_variance_initializer=moving_variance_initializer,
-            beta_regularizer=beta_regularizer,
-            gamma_regularizer=gamma_regularizer,
-            beta_constraint=beta_constraint,
-            gamma_constraint=gamma_constraint,
-            trainable=trainable,
-            name=name,
-            **kwargs
+    if method in (BATCH_NORM, SYNC_BATCH_NORM, STABLE_SYNC_BN):
+        return keras.layers.BatchNormalization(
+            synchronized=False,
+            **common_kwargs,
         )
-
-    elif method in (SYNC_BATCH_NORM, STABLE_SYNC_BN):
-        name = name if name is not None else BATCH_NORM
-
-        print(f"Synchronized batch normalization for {name}")
-
-        norm_class = (
-            StableSyncBatchNormalization
-            if method == STABLE_SYNC_BN
-            else SyncBatchNormalization
-        )
-        kwargs["synchronized"] = True
-        return norm_class(
-            axis=axis,
-            momentum=momentum,
-            epsilon=epsilon,
-            center=center,
-            scale=scale,
-            beta_initializer=beta_initializer,
-            gamma_initializer=gamma_initializer,
-            moving_mean_initializer=moving_mean_initializer,
-            moving_variance_initializer=moving_variance_initializer,
-            beta_regularizer=beta_regularizer,
-            gamma_regularizer=gamma_regularizer,
-            beta_constraint=beta_constraint,
-            gamma_constraint=gamma_constraint,
-            trainable=trainable,
-            name=name,
-            **kwargs
-        )
-
-    elif method == GROUP_NROM:
-        name = name if name is not None else GROUP_NROM
+    if method == GROUP_NROM:
         return GroupNormalization(
             groups=groups,
             axis=axis,
@@ -135,8 +84,7 @@ def normalization(
             beta_constraint=beta_constraint,
             gamma_constraint=gamma_constraint,
             trainable=trainable,
-            name=name,
-            **kwargs
+            name=name or GROUP_NROM,
+            **kwargs,
         )
-    else:
-        raise ValueError("Not support norm mathod = {}".format(method))
+    raise ValueError(f"Not support norm method = {method}")

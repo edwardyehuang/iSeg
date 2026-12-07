@@ -3,64 +3,54 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import iseg.static_strings as ss
-import tensorflow as tf
+import keras
 
-from iseg.utils.common import get_tensor_shape
-from iseg.utils.keras3_utils import Keras3_Model_Wrapper
+from iseg.utils.slash_utils import replace_slash as _N
 
 
-class MLPBlock(Keras3_Model_Wrapper):
+class MLPBlock(keras.Model):
     def __init__(self, filters, name=None):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.filters = filters
+        self.dense0 = keras.layers.Dense(self.filters, activation=keras.activations.gelu, name="dense0")
 
     def build(self, input_shape):
-
-        self.dense0 = tf.keras.layers.Dense(self.filters, activation=tf.nn.gelu, name="dense0")
-        self.dense1 = tf.keras.layers.Dense(input_shape[-1], name="dense1")
+        self.dense1 = keras.layers.Dense(input_shape[-1], name="dense1")
+        super().build(input_shape)
 
     def call(self, inputs, training=None):
-
-        x = self.dense0(inputs)
-        x = self.dense1(x)
-
-        return x
+        return self.dense1(self.dense0(inputs))
 
 
-class MixerBlock(Keras3_Model_Wrapper):
+class MixerBlock(keras.Model):
     def __init__(self, token_filters, channel_filters, name=None):
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
-        self.norm_0 = tf.keras.layers.LayerNormalization()
-        self.norm_1 = tf.keras.layers.LayerNormalization()
+        self.norm_0 = keras.layers.LayerNormalization()
+        self.norm_1 = keras.layers.LayerNormalization()
 
         self.token_mixing = MLPBlock(token_filters, name="token_mixing")
         self.channel_mixing = MLPBlock(channel_filters, name="channel_mixing")
 
     def call(self, inputs, training=None):
 
-        x = self.norm_0(inputs, training=training)  # [N, HW, C]
+        x = self.norm_0(inputs)
+        x = keras.ops.transpose(x, [0, 2, 1])
+        x = self.token_mixing(x)
+        x = keras.ops.transpose(x, [0, 2, 1])
 
-        x = tf.transpose(x, [0, 2, 1])  # [N, C, HW]
-        x = self.token_mixing(x)  # [N, C, HW]
-
-        x = tf.transpose(x, [0, 2, 1])  # [N, HW, C]
-
-        x += inputs
-        idenity = x
-
-        x = self.norm_1(x, training=training)
+        identity = inputs + x
+        x = self.norm_1(identity)
         x = self.channel_mixing(x)
 
-        return idenity + x
+        return identity + x
 
 
-class MLPMixer(Keras3_Model_Wrapper):
+class MLPMixer(keras.Model):
     def __init__(self, filters=768, patch_size=16, num_blocks=12, token_filters=384, channel_filters=3072, name=None):
 
-        super().__init__(name=name)
+        super().__init__(name=_N(name))
 
         self.filters = filters
         self.patch_size = patch_size
@@ -68,27 +58,23 @@ class MLPMixer(Keras3_Model_Wrapper):
         self.token_filters = token_filters
         self.channel_filters = channel_filters
 
-    def build(self, input_shape):
-
-        self.stem = tf.keras.layers.Conv2D(self.filters, self.patch_size, self.patch_size, name="stem")
-
-        self.blocks = [MixerBlock(self.token_filters, self.channel_filters) for _ in self.num_blocks]
-        self.pre_head_layer_norm = tf.keras.layers.LayerNormalization(name="pre_head_layer_norm")
+        self.stem = keras.layers.Conv2D(self.filters, self.patch_size, self.patch_size, name="stem")
+        self.blocks = [
+            MixerBlock(self.token_filters, self.channel_filters, name=f"mixer_block_{i}")
+            for i in range(self.num_blocks)
+        ]
+        self.pre_head_layer_norm = keras.layers.LayerNormalization(name="pre_head_layer_norm")
 
     def call(self, inputs, training=None):
 
         x = self.stem(inputs)
-
-        batch_size, height, width, channels = get_tensor_shape(x)
-
-        x = tf.reshape(inputs, [batch_size, height * width, channels])
+        batch_size, height, width, channels = x.shape
+        x = keras.ops.reshape(x, [-1, height * width, channels])
 
         for block in self.blocks:
             x = block(x, training=training)
 
-        x = self.pre_head_layer_norm(x, training=training)
-
-        return x
+        return self.pre_head_layer_norm(x)
 
 
 def mixer_b16():

@@ -3,8 +3,6 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import tensorflow as tf
-
 from iseg.metrics.seg_metric_wrapper import SegMetricWrapper
 from iseg.metrics.mean_iou import MeanIOU
 

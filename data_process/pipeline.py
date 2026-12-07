@@ -12,7 +12,7 @@ class AugmentationsPipeLine(object):
         self, 
         target_height=None, 
         target_width=None, 
-        augments=[],
+        augments=None,
         perform_post_process=True,
         name=None
     ):
@@ -22,13 +22,9 @@ class AugmentationsPipeLine(object):
             name = type(self).__name__
 
         self.name = name
-        self.augments = augments
-
-        if target_height is not None:
-            self.target_height = target_height if target_height > 0 else None
-
-        if target_width is not None:
-            self.target_width = target_width if target_width > 0 else None
+        self.augments = [] if augments is None else list(augments)
+        self.target_height = target_height if target_height is not None and target_height > 0 else None
+        self.target_width = target_width if target_width is not None and target_width > 0 else None
 
         self._printed_processed_augments = False
 

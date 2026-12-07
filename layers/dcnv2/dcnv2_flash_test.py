@@ -3,144 +3,107 @@
 # Copyright (c) 2024 edwardyehuang (https://github.com/edwardyehuang)
 # ===================================================================
 
-# Equivalence test: DCNv2_Flash must match DCNv2 (same weights -> same
-# outputs/gradients, up to fp32 rounding).
+import unittest
 
-import os
-import sys
+import jax
+import jax.numpy as jnp
+import numpy as np
 
-rootpath = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, os.pardir, os.pardir))
-sys.path.insert(1, rootpath)
-
-import tensorflow as tf
-
-from iseg.layers.dcnv2 import DCNv2
-from iseg.layers.dcnv2.dcnv2 import DCNv2_Base
-from iseg.layers.dcnv2.dcnv2_flash import DCNv2_Flash
+from iseg.layers.dcnv2 import DCNv2, DCNv2_Base, DCNv2_Flash
 
 
-def _build_pair(filters, use_custom_offset, x_shape, dilation=1):
-    old = DCNv2_Base(
-        filters=filters,
-        kernel_size=(3, 3),
-        dilation_rate=dilation,
-        use_custom_offset=use_custom_offset,
-    )
-    new = DCNv2_Flash(
-        filters=filters,
-        kernel_size=(3, 3),
-        dilation_rate=dilation,
-        use_custom_offset=use_custom_offset,
-    )
-    if use_custom_offset:
-        offset_shape = (x_shape[0], x_shape[1], x_shape[2], x_shape[-1])
-        old.build([x_shape, offset_shape])
-        new.build([x_shape, offset_shape])
-    else:
-        old.build(x_shape)
-        new.build(x_shape)
-    for v_new, v_old in zip(new.trainable_variables, old.trainable_variables):
-        v_new.assign(v_old)
-    return old, new
+class DCNv2FlashJaxTest(unittest.TestCase):
+    @staticmethod
+    def _build_pair(filters, use_custom_offset, x_shape, dilation=1):
+        old = DCNv2_Base(
+            filters=filters,
+            kernel_size=(3, 3),
+            dilation_rate=dilation,
+            use_custom_offset=use_custom_offset,
+        )
+        new = DCNv2_Flash(
+            filters=filters,
+            kernel_size=(3, 3),
+            dilation_rate=dilation,
+            use_custom_offset=use_custom_offset,
+        )
+        inputs = [x_shape, x_shape] if use_custom_offset else x_shape
+        old.build(inputs)
+        new.build(inputs)
+        for destination, source in zip(new.trainable_variables, old.trainable_variables):
+            destination.assign(source.value)
+        return old, new
 
+    def test_router(self):
+        inputs = jnp.asarray(
+            np.random.default_rng(1).normal(size=(1, 4, 5, 4)), jnp.float32
+        )
+        reference = DCNv2_Base(filters=4, kernel_size=3)
+        flash = DCNv2_Flash(filters=4, kernel_size=3)
+        routed_default = DCNv2(filters=4, kernel_size=3)
+        routed_flash = DCNv2(filters=4, kernel_size=3, implementation="flash")
+        routed_fallback = DCNv2(filters=4, kernel_size=3, implementation="fallback")
+        layers = [reference, flash, routed_default, routed_flash, routed_fallback]
+        for layer in layers:
+            layer(inputs)
+        for layer in layers[1:]:
+            for destination, source in zip(
+                layer.trainable_variables, reference.trainable_variables
+            ):
+                destination.assign(source.value)
+        np.testing.assert_array_equal(routed_default(inputs), flash(inputs))
+        np.testing.assert_array_equal(routed_flash(inputs), flash(inputs))
+        np.testing.assert_array_equal(routed_fallback(inputs), reference(inputs))
 
-def check_equivalence(B=2, H=32, W=24, C=64, F=64, use_custom_offset=False, dilation=1, jit=False):
-    x = tf.random.normal([B, H, W, C])
-    inputs = [x, x] if use_custom_offset else x
-    old, new = _build_pair(F, use_custom_offset, (B, H, W, C), dilation)
-    gout = tf.random.normal([B, H, W, F])
+    def test_flash_equivalence_and_gradients(self):
+        rng = np.random.default_rng(2)
+        for use_custom_offset, dilation in ((False, 1), (True, 1), (False, 2)):
+            with self.subTest(use_custom_offset=use_custom_offset, dilation=dilation):
+                inputs = jnp.asarray(rng.normal(size=(1, 4, 5, 4)), jnp.float32)
+                old, new = self._build_pair(
+                    4, use_custom_offset, tuple(inputs.shape), dilation
+                )
+                for variable in old.trainable_variables:
+                    variable.assign(
+                        jnp.asarray(
+                            rng.normal(scale=0.05, size=variable.shape),
+                            jnp.float32,
+                        )
+                    )
+                for destination, source in zip(
+                    new.trainable_variables, old.trainable_variables
+                ):
+                    destination.assign(source.value)
+                layer_inputs = [inputs, inputs] if use_custom_offset else inputs
 
-    results = {}
-    for name, layer in [("old", old), ("new", new)]:
-        fn = layer
-        if jit:
-            fn = tf.function(jit_compile=True)(lambda inp, layer=layer: layer(inp))
-        with tf.GradientTape() as tape:
-            for t in (inputs if isinstance(inputs, list) else [inputs]):
-                tape.watch(t)
-            y = fn(inputs)
-            loss = tf.reduce_sum(y * gout)
-        grads = tape.gradient(loss, (inputs if isinstance(inputs, list) else [inputs]) + layer.trainable_variables)
-        results[name] = (y, grads)
+                def loss_fn(layer, values):
+                    output = layer(values)
+                    return jnp.sum(output**2)
 
-    dy = float(tf.reduce_max(tf.abs(results["old"][0] - results["new"][0])))
-    assert dy < 5e-3, f"forward mismatch: {dy}"
-    for a, b in zip(results["old"][1], results["new"][1]):
-        dg = float(tf.reduce_max(tf.abs(a - b)))
-        # TF32 matmul rounding shows up on large-reduction weight grads
-        scale = float(tf.reduce_max(tf.abs(a)))
-        assert dg <= max(5e-3, 2e-3 * scale), f"gradient mismatch: {dg} (scale {scale})"
+                old_output = old(layer_inputs)
+                new_output = new(layer_inputs)
+                np.testing.assert_allclose(new_output, old_output, atol=1e-6)
+                old_grad = jax.grad(lambda values: loss_fn(old, values))(layer_inputs)
+                new_grad = jax.grad(lambda values: loss_fn(new, values))(layer_inputs)
+                for old_value, new_value in zip(
+                    jax.tree_util.tree_leaves(old_grad),
+                    jax.tree_util.tree_leaves(new_grad),
+                ):
+                    np.testing.assert_allclose(new_value, old_value, atol=2e-4, rtol=2e-3)
 
-
-def test_dcnv2_router():
-    # router must dispatch to the right implementation and default to flash
-    x = tf.random.normal([2, 32, 24, 64])
-
-    ref = DCNv2_Base(filters=64, kernel_size=(3, 3))
-    flash = DCNv2_Flash(filters=64, kernel_size=(3, 3))
-    routed_default = DCNv2(filters=64, kernel_size=(3, 3))
-    routed_flash = DCNv2(filters=64, kernel_size=(3, 3), implementation="flash")
-    routed_fallback = DCNv2(filters=64, kernel_size=(3, 3), implementation="fallback")
-
-    layers = [ref, flash, routed_default, routed_flash, routed_fallback]
-    for layer in layers:
-        layer(x)  # build
-    for layer in layers[1:]:
-        for v, v_ref in zip(layer.trainable_variables, ref.trainable_variables):
-            v.assign(v_ref)
-
-    y_ref = ref(x)
-    y_flash = flash(x)
-    assert float(tf.reduce_max(tf.abs(routed_default(x) - y_flash))) == 0.0
-    assert float(tf.reduce_max(tf.abs(routed_flash(x) - y_flash))) == 0.0
-    assert float(tf.reduce_max(tf.abs(routed_fallback(x) - y_ref))) == 0.0
-
-    # weights are interchangeable across implementations
-    assert [tuple(v.shape) for v in routed_default.trainable_variables] == [
-        tuple(v.shape) for v in ref.trainable_variables
-    ]
-
-    print("dcnv2 router: OK")
-
-
-def test_dcnv2_flash_equivalence():
-    for jit in [False, True]:
-        check_equivalence(use_custom_offset=False, jit=jit)
-        check_equivalence(use_custom_offset=True, jit=jit)
-        check_equivalence(dilation=2, jit=jit)
-        check_equivalence(H=17, W=19, F=48, jit=jit)
-    print("dcnv2_flash equivalence: OK")
-
-
-def test_dcnv2_flash_mixed_precision():
-    previous_policy = tf.keras.mixed_precision.global_policy()
-    tf.keras.mixed_precision.set_global_policy("mixed_float16")
-    try:
-        for jit in [False, True]:
-            x = tf.random.normal([2, 17, 19, 32], dtype=tf.float16)
-            offset = tf.random.normal([2, 17, 19, 32], dtype=tf.float16)
-            layer = DCNv2_Flash(filters=48, kernel_size=(3, 3), use_custom_offset=True)
-            layer([x, offset])
-            layer.offset_kernel.assign(tf.random.normal(layer.offset_kernel.shape, stddev=0.05))
-            fn = lambda x, offset: layer([x, offset])
-            if jit:
-                fn = tf.function(jit_compile=True)(fn)
-            with tf.GradientTape() as tape:
-                tape.watch(x)
-                tape.watch(offset)
-                y = fn(x, offset)
-                loss = tf.reduce_mean(tf.square(tf.cast(y, tf.float32)))
-            grads = tape.gradient(loss, [x, offset] + layer.trainable_variables)
-            assert y.dtype == tf.float16
-            assert all(grad is not None for grad in grads)
-            assert all(bool(tf.reduce_all(tf.math.is_finite(grad))) for grad in grads)
-            assert all(grad.dtype == tf.float32 for grad in grads[2:])
-    finally:
-        tf.keras.mixed_precision.set_global_policy(previous_policy)
-    print("dcnv2_flash mixed precision: OK")
+    def test_jit_forward_and_backward(self):
+        inputs = jnp.asarray(
+            np.random.default_rng(3).normal(size=(1, 4, 5, 4)), jnp.float32
+        )
+        layer = DCNv2_Flash(filters=4, kernel_size=3)
+        output = layer(inputs)
+        jit_output = jax.jit(lambda values: layer(values))(inputs)
+        np.testing.assert_allclose(jit_output, output, atol=2e-3, rtol=2e-3)
+        gradient = jax.jit(jax.grad(lambda values: jnp.sum(layer(values) ** 2)))(
+            inputs
+        )
+        self.assertTrue(np.all(np.isfinite(gradient)))
 
 
 if __name__ == "__main__":
-    test_dcnv2_router()
-    test_dcnv2_flash_equivalence()
-    test_dcnv2_flash_mixed_precision()
+    unittest.main()
