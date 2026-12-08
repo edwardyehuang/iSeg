@@ -181,5 +181,5 @@ def evaluate(
 
 def prepare_dataset(distribute_strategy, data, batch_size=16, val_image_count=0):
     del distribute_strategy, val_image_count
-    ds = data.batch(batch_size, drop_remainder=False)
+    ds = data.batch(batch_size, drop_remainder=True)
     return ds.prefetch(tf.data.experimental.AUTOTUNE)
