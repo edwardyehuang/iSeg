@@ -40,7 +40,10 @@ class AttentionResidual(keras.Model):
             * keras.ops.cast(self.pseudo_query, "float32"),
             axis=-1,
         )  # [S, B, H, W]
-        weights = keras.ops.softmax(logits, axis=0)  # [S, B, H, W]
+        if len(values) == 1:
+            weights = keras.ops.ones_like(logits)
+        else:
+            weights = keras.ops.softmax(logits, axis=0)  # [S, B, H, W]
 
         output = keras.ops.sum(
             keras.ops.cast(values, "float32")
