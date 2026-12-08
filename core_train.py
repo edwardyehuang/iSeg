@@ -132,7 +132,9 @@ class CoreTrain:
         )
 
         model_callbacks = [tensorboard_callback]
-        checkpoint_saver = self.model_helper.create_checkpoint_callback()
+        checkpoint_saver = self.model_helper.create_checkpoint_callback(
+            save_freq=epoch_steps
+        )
         if checkpoint_saver is not None:
             model_callbacks.append(checkpoint_saver)
         model_callbacks.extend([ModelCallback(model), TimeCallback()])

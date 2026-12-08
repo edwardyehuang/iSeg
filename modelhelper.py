@@ -3,14 +3,24 @@
 # Copyright (c) 2021 edwardyehuang (https://github.com/edwardyehuang)
 # ================================================================
 
-import os
-
 import keras
+import orbax.checkpoint.experimental.v1 as ocp
+import tensorflow as tf
 
+from iseg.callbacks.orbax_checkpoint import OrbaxTrainingCheckpoint
 from iseg.utils.keras_ops import set_bn_epsilon, set_bn_momentum, set_weight_decay
 
 
-K3_POSTFIX = "ckpt.weights.h5"
+def _isdir(path):
+    return tf.io.gfile.isdir(path)
+
+
+def _listdir(path):
+    return tf.io.gfile.listdir(path)
+
+
+def _join(*parts):
+    return tf.io.gfile.join(*parts)
 
 
 def model_common_setup(
@@ -45,20 +55,14 @@ def model_common_setup(
 
 
 class ModelHelper:
-    def __init__(
-        self,
-        model: keras.Model,
-        checkpoint_dir,
-        max_to_keep=20,
-        force_use_keras2=False,
-    ):
-        if force_use_keras2:
-            raise ValueError("Keras 2 checkpoints are not supported by the JAX runtime")
+    def __init__(self, model: keras.Model, checkpoint_dir, max_to_keep=20):
         self.model = model
         self.checkpoint_dir = checkpoint_dir
         self.max_to_keep = max_to_keep
         self.__optimizer = None
         self._pending_checkpoint = None
+        self._checkpoint_step = None
+        self._weights_only = False
 
     def set_optimizer(self, optimizer):
         self.__optimizer = optimizer
@@ -74,62 +78,74 @@ class ModelHelper:
         for variable in self.model.variables:
             print(f"{variable.path}: {variable.shape} {variable.dtype}")
 
+    def _latest_orbax_step_dir(self, checkpoint_dir):
+        steps = [
+            int(name)
+            for name in _listdir(checkpoint_dir)
+            if name.isdigit() and _isdir(_join(checkpoint_dir, name))
+        ]
+        if not steps:
+            return None
+        return _join(checkpoint_dir, str(max(steps)))
+
     def _find_latest_checkpoint(self, checkpoint_dir=None):
         checkpoint_dir = checkpoint_dir or self.checkpoint_dir
-        if not checkpoint_dir or not os.path.isdir(checkpoint_dir):
+        if not checkpoint_dir or not _isdir(checkpoint_dir):
             return None
-
-        step_dirs = [
-            name
-            for name in os.listdir(checkpoint_dir)
-            if name.isdigit() and os.path.isdir(os.path.join(checkpoint_dir, name))
-        ]
-        if step_dirs:
-            return checkpoint_dir
-
-        files = [
-            os.path.join(checkpoint_dir, name)
-            for name in os.listdir(checkpoint_dir)
-            if name.endswith(".weights.h5")
-        ]
-        if not files:
+        if self._latest_orbax_step_dir(checkpoint_dir) is None:
             return None
-        return max(files, key=os.path.getmtime)
+        return checkpoint_dir
 
-    def _is_orbax_checkpoint(self, path):
-        return os.path.isdir(path) and any(
-            name.isdigit() and os.path.isdir(os.path.join(path, name))
-            for name in os.listdir(path)
-        )
+    def _orbax_has_optimizer_state(self, checkpoint_dir):
+        step_dir = self._latest_orbax_step_dir(checkpoint_dir)
+        metadata = ocp.metadata(step_dir, checkpointable_name="pytree").metadata
+        return "optimizer_variables" in metadata
 
     def restore_checkpoint(self):
         latest_checkpoint = self._find_latest_checkpoint()
         if latest_checkpoint is None:
             return None
 
-        if self._is_orbax_checkpoint(latest_checkpoint) and not self.model.compiled:
+        has_optimizer_state = self._orbax_has_optimizer_state(latest_checkpoint)
+        if not self.model.compiled and has_optimizer_state:
             self._pending_checkpoint = latest_checkpoint
             print(f"Orbax restore deferred until model.compile: {latest_checkpoint}")
             return latest_checkpoint
 
+        if not self.model.compiled:
+            self.model.compile(
+                optimizer=keras.optimizers.SGD(
+                    learning_rate=0.0, name="orbax_weights_restore"
+                ),
+                loss="mse",
+            )
+
+        if has_optimizer_state and not self.model.optimizer.built:
+            self.model.optimizer.build(self.model.trainable_variables)
+
         print(f"Loading checkpoint {latest_checkpoint}")
         self.model.load_weights(latest_checkpoint)
+        step_dir = self._latest_orbax_step_dir(latest_checkpoint)
+        self._checkpoint_step = int(step_dir.rsplit("/", 1)[-1])
+        self._weights_only = not has_optimizer_state
         self._pending_checkpoint = None
+        if self._weights_only:
+            self.model.optimizer.iterations.assign(self._checkpoint_step)
         return latest_checkpoint
 
     def restore_pending_checkpoint(self):
-        if self._pending_checkpoint is None:
-            return None
-        return self.restore_checkpoint()
+        if self._pending_checkpoint is not None:
+            return self.restore_checkpoint()
+        if self._weights_only and self._checkpoint_step is not None:
+            self.model.optimizer.iterations.assign(self._checkpoint_step)
+        return None
 
     def create_checkpoint_callback(self, save_freq="epoch"):
         if self.checkpoint_dir is None:
             return None
-        return keras.callbacks.OrbaxCheckpoint(
+        return OrbaxTrainingCheckpoint(
             directory=self.checkpoint_dir,
             save_freq=save_freq,
-            save_weights_only=False,
-            save_on_background=True,
             max_to_keep=self.max_to_keep,
         )
 
@@ -147,32 +163,3 @@ class ModelHelper:
         callback.wait_until_finished()
         callback.on_train_end()
         return self.checkpoint_dir
-
-    def save_checkpoint_keras3(self, checkpoint_dir=None):
-        if checkpoint_dir is not None:
-            original_dir = self.checkpoint_dir
-            self.checkpoint_dir = checkpoint_dir
-            try:
-                return self.save_checkpoint()
-            finally:
-                self.checkpoint_dir = original_dir
-        return self.save_checkpoint()
-
-    def restore_checkpoint_keras3(self):
-        return self.restore_checkpoint()
-
-    def get_checkpoint_list_keras3(self, checkpoint_dir=None):
-        checkpoint_dir = checkpoint_dir or self.checkpoint_dir
-        if not checkpoint_dir or not os.path.isdir(checkpoint_dir):
-            return []
-        return [
-            name
-            for name in os.listdir(checkpoint_dir)
-            if name.endswith(".weights.h5")
-        ]
-
-    def get_lastest_checkpoint_keras3(self, checkpoint_dir=None):
-        latest = self._find_latest_checkpoint(checkpoint_dir)
-        if latest is None:
-            return None
-        return os.path.basename(latest)
