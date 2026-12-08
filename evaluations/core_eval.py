@@ -44,7 +44,13 @@ def _request_finalize(metrics):
 
 
 def _float_logs(logs):
-    return {name: float(np.asarray(value)) for name, value in logs.items()}
+    results = {}
+    for name, value in logs.items():
+        if isinstance(value, dict):
+            results.update(_float_logs(value))
+        else:
+            results[name] = float(np.asarray(value))
+    return results
 
 
 class _FinalizePanopticMetrics(keras.callbacks.Callback):
