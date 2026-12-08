@@ -36,14 +36,11 @@ def _enable_mixed_precision(use_tpu, precision_dtype="auto"):
     support_bfloat16 = bool(devices)
     for device in devices:
         capability = getattr(device, "compute_capability", None)
-        device_kind = getattr(device, "device_kind", "")
         if capability is None:
             support_bfloat16 = False
             continue
         major = int(str(capability).split(".")[0])
         support_bfloat16 &= major >= 8
-        support_bfloat16 &= "A800" not in device_kind
-        support_bfloat16 &= "L20" not in device_kind
 
     policy = "mixed_bfloat16" if support_bfloat16 else "mixed_float16"
     print(f"Use {policy}")
