@@ -17,14 +17,19 @@ def _append_xla_flag(flag):
 
 
 def _enable_mixed_precision(use_tpu, precision_dtype="auto"):
+    if use_tpu:
+        if precision_dtype not in ("auto", "bfloat16"):
+            raise ValueError(
+                "TPU mixed precision only supports bfloat16; "
+                f"received {precision_dtype}"
+            )
+        keras.mixed_precision.set_global_policy("mixed_bfloat16")
+        return
+
     if precision_dtype != "auto":
         policy = f"mixed_{precision_dtype}"
         print(f"Use {policy}")
         keras.mixed_precision.set_global_policy(policy)
-        return
-
-    if use_tpu:
-        keras.mixed_precision.set_global_policy("mixed_bfloat16")
         return
 
     devices = jax.devices("gpu")
