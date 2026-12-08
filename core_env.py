@@ -16,7 +16,13 @@ def _append_xla_flag(flag):
     os.environ["XLA_FLAGS"] = " ".join(flags)
 
 
-def _enable_mixed_precision(use_tpu):
+def _enable_mixed_precision(use_tpu, precision_dtype="auto"):
+    if precision_dtype != "auto":
+        policy = f"mixed_{precision_dtype}"
+        print(f"Use {policy}")
+        keras.mixed_precision.set_global_policy(policy)
+        return
+
     if use_tpu:
         keras.mixed_precision.set_global_policy("mixed_bfloat16")
         return
@@ -47,6 +53,7 @@ def common_env_setup(
     tpu_name=None,
     random_seed=0,
     mixed_precision=True,
+    mixed_precision_dtype="auto",
     use_deterministic=True,
     num_op_parallelism_threads=-1,
     numpy_behavior=False,
@@ -104,7 +111,7 @@ def common_env_setup(
     print(f"JAX devices: {devices}")
 
     if mixed_precision:
-        _enable_mixed_precision(use_tpu=use_tpu)
+        _enable_mixed_precision(use_tpu=use_tpu, precision_dtype=mixed_precision_dtype)
 
     return distribution
 

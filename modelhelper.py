@@ -8,6 +8,7 @@ import orbax.checkpoint.experimental.v1 as ocp
 import tensorflow as tf
 
 from iseg.callbacks.orbax_checkpoint import OrbaxTrainingCheckpoint
+from iseg.saver.orbax_saver import load_orbax_state
 from iseg.utils.keras_ops import set_bn_epsilon, set_bn_momentum, set_weight_decay
 
 
@@ -63,6 +64,7 @@ class ModelHelper:
         self._pending_checkpoint = None
         self._checkpoint_step = None
         self._weights_only = False
+        self._resume_checkpoint_step = True
 
     def set_optimizer(self, optimizer):
         self.__optimizer = optimizer
@@ -123,20 +125,25 @@ class ModelHelper:
         if has_optimizer_state and not self.model.optimizer.built:
             self.model.optimizer.build(self.model.trainable_variables)
 
-        print(f"Loading checkpoint {latest_checkpoint}")
-        self.model.load_weights(latest_checkpoint)
         step_dir = self._latest_orbax_step_dir(latest_checkpoint)
+        print(f"Loading checkpoint {latest_checkpoint}")
+        load_orbax_state(self.model, step_dir)
         self._checkpoint_step = int(step_dir.rsplit("/", 1)[-1])
         self._weights_only = not has_optimizer_state
         self._pending_checkpoint = None
-        if self._weights_only:
+        if self.model.optimizer is not None and self._resume_checkpoint_step:
             self.model.optimizer.iterations.assign(self._checkpoint_step)
         return latest_checkpoint
 
-    def restore_pending_checkpoint(self):
+    def restore_pending_checkpoint(self, resume_checkpoint_step=True):
+        self._resume_checkpoint_step = resume_checkpoint_step
         if self._pending_checkpoint is not None:
             return self.restore_checkpoint()
-        if self._weights_only and self._checkpoint_step is not None:
+        if (
+            resume_checkpoint_step
+            and self._weights_only
+            and self._checkpoint_step is not None
+        ):
             self.model.optimizer.iterations.assign(self._checkpoint_step)
         return None
 

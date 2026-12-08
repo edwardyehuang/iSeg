@@ -113,7 +113,9 @@ class CoreTrain:
                 jit_compile=jit_compile,
                 reset_optimizer=reset_optimizer,
             )
-            self.model_helper.restore_pending_checkpoint()
+            self.model_helper.restore_pending_checkpoint(
+                resume_checkpoint_step=not reset_optimizer
+            )
 
         if initial_epoch == -1:
             initial_epoch = int(model.optimizer.iterations.value) // epoch_steps
