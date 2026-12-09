@@ -10,7 +10,7 @@ Sept-04-2025: Add support for TPUv5e. We will support TPUv6e in next few months.
 
 March-14-2024: Add support for Gemma (Keras 2.15 compatible).
 
-March-05-2024: Add support for keras 3. Note that I still retain support for keras 2 and currently only support the TensorFlow backend. Support for Pytorch and JAX backends will be released at a later date.
+March-05-2024: Add support for keras 3. The `jax-port` branch uses Keras 3 with the JAX backend.
 
 January-14-2024: Add support for TensorFlow 2.15
 
@@ -72,10 +72,68 @@ Weights can be downloaded in [here](backbones/README.md)
 
 ## Requirements
 
-* TensorFlow >= 2.10 (For iseg <= 0.04, we support TensorFlow >= 2.4)
-* Mixed precision only supports GPU architectures after Volta (included).
+* JAX port: Python 3.12, JAX 0.12.1, Keras 3.16.0, TensorFlow CPU 2.22.0, and Orbax 0.12.4. Use the exact installation steps below.
+* Legacy branches: TensorFlow >= 2.10 (for iseg <= 0.04, TensorFlow >= 2.4).
 
-## Installation (Conda)
+## Installation (Conda, JAX + Keras 3)
+
+Use a dedicated Conda environment for this JAX setup. TensorFlow is used only for `tf.data`, TFRecord, and CPU input adapters; model computation, distribution, and checkpoints use JAX/Keras 3.
+
+For Linux with NVIDIA GPUs, use a CUDA-12-compatible driver. The JAX CUDA wheels supply the CUDA runtime, so a full CUDA Toolkit installation is not required.
+
+```bash
+conda create -n jax-0-12-1 python=3.12 pip -y
+conda activate jax-0-12-1
+python -m pip install --upgrade pip setuptools wheel
+
+python -m pip install \
+  jax==0.12.1 jaxlib==0.12.1 \
+  jax-cuda12-plugin==0.12.1 jax-cuda12-pjrt==0.12.1 \
+  keras==3.16.0 tensorflow-cpu==2.22.0 \
+  orbax-checkpoint==0.12.4 ml-dtypes==0.7.0 optree==0.20.0
+
+python -m pip install \
+  numpy==2.5.5 scipy==1.18.1 matplotlib==3.11.2 \
+  pillow==13.0.0 h5py==3.14.0 tqdm==4.70.1 \
+  GitPython==3.2.1 absl-py==2.5.1 rich==15.0.0 pytest==9.1.1
+```
+
+Use `tensorflow-cpu`, rather than a TensorFlow CUDA package, to avoid installing a second, incompatible CUDA/cuDNN stack. For TPU, install the official JAX TPU build instead of `jax-cuda12-plugin` and `jax-cuda12-pjrt`, while keeping the same Keras, TensorFlow CPU, and Orbax versions.
+
+Set the backend and, when desired, disable memory preallocation:
+
+```bash
+export KERAS_BACKEND=jax
+export XLA_PYTHON_CLIENT_PREALLOCATE=false
+```
+
+Verify the installation:
+
+```bash
+python - <<'PY'
+import jax
+import keras
+import numpy as np
+import tensorflow as tf
+import orbax.checkpoint as ocp
+
+print("JAX:", jax.__version__)
+print("Keras:", keras.__version__)
+print("Keras backend:", keras.backend.backend())
+print("TensorFlow:", tf.__version__)
+print("Orbax:", ocp.__version__)
+print("GPU devices:", jax.devices("gpu"))
+assert keras.backend.backend() == "jax"
+assert jax.devices("gpu")
+
+batch = next(iter(tf.data.Dataset.from_tensor_slices(
+    {"image": np.zeros((2, 8, 8, 3), dtype=np.float32)}
+).batch(1)))
+print("tf.data batch:", batch["image"].shape)
+PY
+```
+
+## Legacy TensorFlow 2.15 installation
 
 The following order can avoid many bugs.
 Make sure the NVIDIA and CUDA driver is the latest version.
