@@ -79,7 +79,7 @@ Weights can be downloaded in [here](backbones/README.md)
 
 Use a dedicated Conda environment for this JAX setup. TensorFlow is used only for `tf.data`, TFRecord, and CPU input adapters; model computation, distribution, and checkpoints use JAX/Keras 3.
 
-For Linux with NVIDIA GPUs, use a CUDA-12-compatible driver. The JAX CUDA wheels supply the CUDA runtime, so a full CUDA Toolkit installation is not required.
+For Linux with NVIDIA GPUs, use a CUDA-12-compatible driver. The `cuda12` extra selects `jax-cuda12-plugin[with-cuda]` and the NVIDIA runtime wheels, so a full CUDA Toolkit installation is not required when using the pip installation path.
 
 ```bash
 conda create -n jax-0-12-1 python=3.12 pip -y
@@ -87,8 +87,7 @@ conda activate jax-0-12-1
 python -m pip install --upgrade pip setuptools wheel
 
 python -m pip install \
-  jax==0.12.1 jaxlib==0.12.1 \
-  jax-cuda12-plugin==0.12.1 jax-cuda12-pjrt==0.12.1 \
+  "jax[cuda12]==0.12.1" \
   keras==3.16.0 tensorflow-cpu==2.22.0 \
   orbax-checkpoint==0.12.4 ml-dtypes==0.7.0 optree==0.20.0
 
@@ -100,9 +99,12 @@ python -m pip install \
 
 Use `tensorflow-cpu`, rather than a TensorFlow CUDA package, to avoid installing a second, incompatible CUDA/cuDNN stack. For TPU, install the official JAX TPU build instead of `jax-cuda12-plugin` and `jax-cuda12-pjrt`, while keeping the same Keras, TensorFlow CPU, and Orbax versions.
 
+The NVIDIA driver must support the runtime packages selected by pip. If the driver is older than those packages, upgrade the driver or use a compatible self-installed CUDA/cuDNN with `jax[cuda12-local]`. Do not mix the pip runtime wheels with an older local CUDA installation. When using the pip runtime wheels, clear `LD_LIBRARY_PATH` before verification; for a self-installed CUDA, configure it to point to that installation instead.
+
 Set the backend and, when desired, disable memory preallocation:
 
 ```bash
+unset LD_LIBRARY_PATH
 export KERAS_BACKEND=jax
 export XLA_PYTHON_CLIENT_PREALLOCATE=false
 ```
