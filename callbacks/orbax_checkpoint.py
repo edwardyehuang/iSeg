@@ -8,7 +8,8 @@ import orbax.checkpoint.experimental.v1 as ocp
 
 
 class OrbaxTrainingCheckpoint(keras.callbacks.OrbaxCheckpoint):
-    def __init__(self, directory, save_freq="epoch", max_to_keep=1):
+    def __init__(self, directory, save_freq="epoch", max_to_keep=1, initial_step=0):
+        self.initial_step = initial_step or 0
         super().__init__(
             directory=directory,
             save_freq=save_freq,
@@ -17,9 +18,17 @@ class OrbaxTrainingCheckpoint(keras.callbacks.OrbaxCheckpoint):
             max_to_keep=max_to_keep,
         )
 
+    def set_model(self, model):
+        super().set_model(model)
+        self._total_batches_seen = max(self._total_batches_seen, self.initial_step)
+
     def _save_checkpoint(self, step, logs=None):
         del logs
         with ocp.Context():
-            self.checkpointer.save_checkpointables(
+            saved = self.checkpointer.save_checkpointables(
                 step, {"pytree": self.model.get_state_tree()}
+            )
+        if not saved:
+            raise RuntimeError(
+                f"Checkpoint save was skipped at step {step} in {self.directory}"
             )

@@ -154,6 +154,7 @@ class ModelHelper:
             directory=self.checkpoint_dir,
             save_freq=save_freq,
             max_to_keep=self.max_to_keep,
+            initial_step=self._checkpoint_step or 0,
         )
 
     def save_checkpoint(self):

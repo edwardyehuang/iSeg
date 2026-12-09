@@ -89,7 +89,8 @@ python -m pip install --upgrade pip setuptools wheel
 python -m pip install \
   "jax[cuda12]==0.12.1" \
   keras==3.16.0 tensorflow-cpu==2.22.0 \
-  orbax-checkpoint==0.12.4 ml-dtypes==0.7.0 optree==0.20.0
+  orbax-checkpoint==0.12.4 ml-dtypes==0.7.0 optree==0.20.0 \
+  tensorboard==2.22.0
 
 python -m pip install \
   numpy==2.5.5 scipy==1.18.1 matplotlib==3.11.2 \
