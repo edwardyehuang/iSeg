@@ -21,6 +21,15 @@ class OrbaxTrainingCheckpoint(keras.callbacks.OrbaxCheckpoint):
     def set_model(self, model):
         super().set_model(model)
         self._total_batches_seen = max(self._total_batches_seen, self.initial_step)
+        self._epochs_seen = 0
+
+    def on_epoch_end(self, epoch, logs=None):
+        if self.save_freq != "epoch":
+            return super().on_epoch_end(epoch, logs)
+        self._epochs_seen += 1
+        self._save_checkpoint(
+            step=self.initial_step + self._epochs_seen, logs=logs
+        )
 
     def _save_checkpoint(self, step, logs=None):
         del logs

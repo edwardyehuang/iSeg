@@ -167,7 +167,7 @@ class ModelHelper:
         step = 0
         if self.model.optimizer is not None:
             step = int(self.model.optimizer.iterations.value)
-        callback.on_epoch_end(step, logs={})
+        callback._save_checkpoint(step=step, logs={})
         callback.wait_until_finished()
         callback.on_train_end()
         return self.checkpoint_dir
