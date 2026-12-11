@@ -93,9 +93,14 @@ def common_env_setup(
 
     use_tpu = tpu_name is not None
     if use_tpu:
+        jax.distributed.initialize()
         devices = jax.devices("tpu")
         if not devices:
             raise RuntimeError("No TPU devices are available to JAX")
+        print(
+            f"JAX process {jax.process_index()}/{jax.process_count()}, "
+            f"local devices: {jax.local_devices()}"
+        )
     else:
         devices = jax.devices("gpu")
         if not devices:
