@@ -1,8 +1,10 @@
-## iSeg : A Keras 3 ~~TensorFlow 2~~ Library for Semantic Segmentation
+## iSeg : A Keras 3 + JAX Library for Semantic Segmentation
 
 [![Anaconda-Server Badge](https://anaconda.org/conda-forge/tensorflow-gpu/badges/version.svg)](https://anaconda.org/conda-forge/tensorflow-gpu)
 
 ### News
+
+Dec-13-2026: Hello, JAX! Our JAX implementation is now public.
 
 Sept-28-2025: Add weights for DINOv3 ConvNeXt-L and ConvNeXt-T. ViT weights are coming soon.
 
