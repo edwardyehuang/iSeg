@@ -12,7 +12,7 @@ Sept-04-2025: Add support for TPUv5e. We will support TPUv6e in next few months.
 
 March-14-2024: Add support for Gemma (Keras 2.15 compatible).
 
-March-05-2024: Add support for keras 3. The `jax-port` branch uses Keras 3 with the JAX backend.
+March-05-2024: Add support for keras 3.
 
 January-14-2024: Add support for TensorFlow 2.15
 
