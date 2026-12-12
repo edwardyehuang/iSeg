@@ -11,6 +11,7 @@ import tensorflow as tf
 from iseg.callbacks.ckpt_saver import CheckpointSaver
 from iseg.callbacks.time_callback import TimeCallback
 from iseg.callbacks.model_callback import ModelCallback
+from iseg.distribution.model_parallel import validate_batch_size_for_distribution
 from iseg.utils.model_utils import create_compiled_model
 
 
@@ -121,6 +122,10 @@ class CoreTrain:
             initial_epoch = int(model.optimizer.iterations.value) // epoch_steps
 
         train_ds = self.prepare_train_dataset(model, batch_size, shuffle_rate)
+        if self.val_dataset is not None:
+            validate_batch_size_for_distribution(
+                distribute_strategy, eval_batch_size
+            )
         eval_ds = self.prepare_val_dataset(model, eval_batch_size)
         tensorboard_callback = keras.callbacks.TensorBoard(
             log_dir=tensorboard_dir,

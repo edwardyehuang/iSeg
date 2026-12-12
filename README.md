@@ -136,6 +136,16 @@ print("tf.data batch:", batch["image"].shape)
 PY
 ```
 
+## Automatic hybrid mesh
+
+The JAX distribution setup uses `ModelParallel` for both data and model parallelism. For a global batch size `B` and device count `N`, the mesh `(data replicas, model shards)` is derived automatically:
+
+- `B >= N`: requires `B % N == 0`, uses `(N, 1)`, which is data parallelism.
+- `B < N`: requires `N % B == 0`, uses `(B, N / B)`, combining data and model parallelism.
+- `B == 1`: uses `(1, N)`, so one sample spans all devices.
+
+The model shard count is not a user setting. Invalid batch sizes raise an error instead of silently padding data or changing the mesh. Variable layouts are selected from actual variable names and shapes; unsupported variables remain replicated.
+
 ## Legacy TensorFlow 2.15 installation
 
 The following order can avoid many bugs.

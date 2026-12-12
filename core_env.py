@@ -52,6 +52,7 @@ def common_env_setup(
     gpu_memory_growth=True,
     cuda_visible_devices=None,
     use_one_device_strategy=False,
+    batch_size=None,
     tpu_name=None,
     random_seed=0,
     mixed_precision=True,
@@ -109,11 +110,11 @@ def common_env_setup(
     if use_one_device_strategy:
         devices = devices[:1]
 
-    from iseg.distribution.mesh_utils import get_data_parallel_mesh
+    from iseg.distribution.model_parallel import create_hybrid_distribution
 
-    distribution = keras.distribution.DataParallel(
-        device_mesh=get_data_parallel_mesh(devices)
-    )
+    if batch_size is None:
+        batch_size = len(devices)
+    distribution = create_hybrid_distribution(batch_size, devices)
     keras.distribution.set_distribution(distribution)
     print(f"JAX devices: {devices}")
 
