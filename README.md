@@ -100,6 +100,8 @@ python -m pip install \
   GitPython==3.2.1 absl-py==2.5.1 rich==15.0.0 pytest==9.1.1
 ```
 
+`MiniMind3Tokenizer` and the MiniMind3 chat demo additionally require `tokenizers==0.23.1`; the JAX model itself does not.
+
 Use `tensorflow-cpu`, rather than a TensorFlow CUDA package, to avoid installing a second, incompatible CUDA/cuDNN stack. For TPU, install the official JAX TPU build instead of `jax-cuda12-plugin` and `jax-cuda12-pjrt`, while keeping the same Keras, TensorFlow CPU, and Orbax versions.
 
 The NVIDIA driver must support the runtime packages selected by pip. If the driver is older than those packages, upgrade the driver or use a compatible self-installed CUDA/cuDNN with `jax[cuda12-local]`. Do not mix the pip runtime wheels with an older local CUDA installation. When using the pip runtime wheels, clear `LD_LIBRARY_PATH` before verification; for a self-installed CUDA, configure it to point to that installation instead.

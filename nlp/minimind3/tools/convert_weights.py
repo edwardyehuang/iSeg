@@ -7,9 +7,6 @@ import numpy as np
 from iseg.nlp.minimind3.minimind3_config import MiniMind3Config
 from iseg.nlp.minimind3.minimind3_model import MiniMind3Model
 
-DEFAULT_INPUT = "/home/edwardyehuang/weights/minimind3_numpy.npz"
-DEFAULT_OUTPUT = "/home/edwardyehuang/weights/minimind3.weights.h5"
-
 
 def assign(variable, value, transpose=False, name=""):
     value = np.asarray(value, dtype=np.float32)
@@ -73,8 +70,8 @@ def convert(npz_path, output_path, config=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", default=DEFAULT_INPUT)
-    parser.add_argument("--output", default=DEFAULT_OUTPUT)
+    parser.add_argument("--input", required=True, help="Path to extracted NumPy weights")
+    parser.add_argument("--output", required=True, help="Destination Keras .weights.h5 path")
     args = parser.parse_args()
     convert(args.input, args.output)
 

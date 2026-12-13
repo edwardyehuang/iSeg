@@ -1,4 +1,8 @@
-"""Chat demo for the Keras 3/JAX MiniMind-3 model."""
+"""Chat demo for the Keras 3/JAX MiniMind-3 model.
+
+Run from the repository root with explicit local assets:
+    python -m iseg.nlp.minimind3.chat_demo --weights /path/to/minimind3.weights.h5 --tokenizer /path/to/tokenizer.json
+"""
 
 import argparse
 import time
@@ -7,11 +11,6 @@ from iseg.nlp.minimind3.minimind3_config import MiniMind3Config
 from iseg.nlp.minimind3.minimind3_model import MiniMind3Model
 from iseg.nlp.minimind3.minimind3_tokenizer import MiniMind3Tokenizer
 from iseg.nlp.minimind3.minimind3_generate import generate
-
-DEFAULT_WEIGHTS = "/home/edwardyehuang/weights/minimind3.weights.h5"
-DEFAULT_TOKENIZER = (
-    "/share/edwardyehuang/huggingface/minimind-3/tokenizer.json"
-)
 
 DEFAULT_QUESTIONS = [
     "介绍一下福建省",
@@ -23,8 +22,8 @@ DEFAULT_QUESTIONS = [
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--weights", default=DEFAULT_WEIGHTS)
-    parser.add_argument("--tokenizer", default=DEFAULT_TOKENIZER)
+    parser.add_argument("--weights", required=True, help="Path to Keras .weights.h5 weights")
+    parser.add_argument("--tokenizer", required=True, help="Path to tokenizer.json")
     parser.add_argument("--max_new_tokens", type=int, default=256)
     parser.add_argument("--temperature", type=float, default=0.85)
     parser.add_argument("--top_p", type=float, default=0.95)

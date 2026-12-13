@@ -1,7 +1,7 @@
 class MiniMind3Config:
     """Hyperparameters of the minimind-3 dense model (Qwen3-style architecture).
 
-    Mirrors /share/edwardyehuang/huggingface/minimind-3/config.json.
+    Mirrors the MiniMind-3 config.json.
     """
 
     def __init__(

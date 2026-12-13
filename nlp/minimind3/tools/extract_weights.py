@@ -1,8 +1,8 @@
 """Extracts minimind-3 torch/safetensors weights into a plain numpy .npz.
 
-Run this in the `minimind` conda environment (has torch + safetensors):
+Run this in an environment with torch and safetensors:
 
-    python iseg/nlp/minimind3/tools/extract_weights.py
+    python iseg/nlp/minimind3/tools/extract_weights.py --safetensors /path/to/model.safetensors --output /path/to/minimind3_numpy.npz
 
 The resulting .npz keeps the original safetensors key names and can be
 loaded in a Keras 3/JAX environment by `convert_weights.py`.
@@ -13,16 +13,11 @@ import argparse
 import numpy as np
 from safetensors.numpy import load_file
 
-DEFAULT_SAFETENSORS = (
-    "/share/edwardyehuang/huggingface/minimind-3/model.safetensors"
-)
-DEFAULT_OUTPUT = "/home/edwardyehuang/weights/minimind3_numpy.npz"
-
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--safetensors", default=DEFAULT_SAFETENSORS)
-    parser.add_argument("--output", default=DEFAULT_OUTPUT)
+    parser.add_argument("--safetensors", required=True, help="Path to model.safetensors")
+    parser.add_argument("--output", required=True, help="Destination NumPy .npz path")
     args = parser.parse_args()
 
     state_dict = load_file(args.safetensors)
