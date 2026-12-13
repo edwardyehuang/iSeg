@@ -28,13 +28,25 @@ class SegLossBase(keras.losses.Loss):
     def call(self, y_true, y_pred):
         return self.internal_call(y_true, y_pred)
 
+    def is_soft_label(self, y_true):
+        return (
+            self.from_soft_label
+            and len(y_true.shape) > 1
+            and y_true.shape[-1] == self.num_class
+        )
+
     def internal_call(self, y_true, y_pred):
-        if not self.from_soft_label and get_tensor_rank(y_true) == 2:
+        from_soft_label = self.is_soft_label(y_true)
+        if not from_soft_label and get_tensor_rank(y_true) == 2:
             y_true = keras.ops.squeeze(y_true, axis=-1)
+        elif from_soft_label:
+            for _ in range(4 - get_tensor_rank(y_true)):
+                y_true = keras.ops.expand_dims(y_true, 1)
 
         y_pred_shapes = get_tensor_shape(y_pred, return_list=True)
         if len(y_pred_shapes) == 2:
-            y_true = keras.ops.expand_dims(keras.ops.expand_dims(y_true, 1), 1)
+            for _ in range(3 - get_tensor_rank(y_true)):
+                y_true = keras.ops.expand_dims(y_true, 1)
             y_pred = keras.ops.expand_dims(keras.ops.expand_dims(y_pred, 1), 1)
         elif len(y_pred_shapes) != 4:
             raise ValueError(
@@ -48,7 +60,7 @@ class SegLossBase(keras.losses.Loss):
         float_dtype = "float32"
         y_pred = keras.ops.cast(y_pred, float_dtype)
 
-        if not self.from_soft_label:
+        if not self.is_soft_label(y_true):
             y_true = keras.ops.cast(y_true, "int32")
             height, width = y_pred.shape[1], y_pred.shape[2]
             y_true = keras.ops.expand_dims(y_true, axis=-1)

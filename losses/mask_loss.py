@@ -53,7 +53,7 @@ class MaskLoss(SegLossBase):
         if self.ignore_label == 0:
             y_true = y_true - 1
 
-        if self.from_soft_label:
+        if self.is_soft_label(y_true):
             y_true_one_hot = y_true
         else:
             y_true_one_hot = keras.ops.one_hot(y_true, self.num_class)
