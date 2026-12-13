@@ -32,10 +32,10 @@ class ClassificationSoftLabelCrossentropyLoss(keras.losses.Loss):
         self.from_soft_label = from_soft_label
 
     def _to_soft_targets(self, y_true):
-        is_soft = self.from_soft_label or (
-            "float" in y_true.dtype.name
-            and len(y_true.shape) > 1
+        is_soft = (
+            len(y_true.shape) > 1
             and y_true.shape[-1] == self.num_class
+            and (self.from_soft_label or "float" in y_true.dtype.name)
         )
         if is_soft:
             return keras.ops.cast(
