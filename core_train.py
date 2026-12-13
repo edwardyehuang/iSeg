@@ -164,7 +164,8 @@ class CoreTrain:
 
     def prepare_train_dataset(self, model, batch_size=1, shuffle_rate=100):
         ds = self.training_dataset
-        ds = self.handle_custom_dataprocess(ds, model)
+        if self.training_adapter is None:
+            ds = self.handle_custom_dataprocess(ds, model)
         ds = ds.shuffle(shuffle_rate)
         ds = ds.repeat()
         ds = ds.batch(batch_size, drop_remainder=True)
@@ -176,6 +177,7 @@ class CoreTrain:
                 post_batch_fn,
                 num_parallel_calls=tf.data.experimental.AUTOTUNE,
             )
+            ds = self.handle_custom_dataprocess(ds, model)
         else:
             ds = self._maybe_apply_post_batch_augment(ds, model)
         ds = self.data_based_shard_policy(

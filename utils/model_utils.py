@@ -85,8 +85,6 @@ def create_compiled_model(
         raise TypeError("model must inherit from SegBase")
 
     if loss_config is not None:
-        if getattr(model, "num_aux_loss", 0) > 0:
-            raise ValueError("Classification loss adapters require a single output")
         output_key = model._index_to_output_key(0)
         losses = {
             output_key: ClassificationSoftLabelCrossentropyLoss(
@@ -102,6 +100,32 @@ def create_compiled_model(
             classification_topk_metric(num_class=num_class, name="", k=5),
         ]
         losses_weights = None
+        if getattr(model, "num_aux_loss", 0) > 0:
+            losses_func = getattr(model, "custom_losses", None)
+            if losses_func is None or not callable(losses_func):
+                raise ValueError(
+                    "Classification models with auxiliary outputs must define custom_losses"
+                )
+            configured_losses = losses_func(
+                num_class=num_class,
+                ignore_label=ignore_label,
+                class_weights=class_weights,
+                batch_size=batch_size,
+                reduction=False,
+            )
+            losses.update(
+                {
+                    key: value
+                    for key, value in configured_losses.items()
+                    if key != output_key
+                }
+            )
+            losses_weights_func = capture_func(model, "custom_losses_weights")
+            if losses_weights_func is not None:
+                losses_weights = losses_weights_func()
+            metrics_func = getattr(model, "custom_metrics", None)
+            if metrics_func is not None and callable(metrics_func):
+                metrics = metrics_func(num_class, ignore_label)
     else:
         losses_func = getattr(model, "custom_losses", None)
         if losses_func is None or not callable(losses_func):
