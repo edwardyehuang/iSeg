@@ -82,9 +82,9 @@ class ModelHelper:
 
     def _latest_orbax_step_dir(self, checkpoint_dir):
         steps = [
-            int(name)
+            int(name.rstrip("/"))
             for name in _listdir(checkpoint_dir)
-            if name.isdigit() and _isdir(_join(checkpoint_dir, name))
+            if name.rstrip("/").isdigit() and _isdir(_join(checkpoint_dir, name))
         ]
         if not steps:
             return None
