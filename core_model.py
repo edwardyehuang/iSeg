@@ -325,7 +325,7 @@ class SegBase(keras.Model):
         training=False,
         optimizer_variables=None,
     ):
-        if training:
+        if training or getattr(self, "evaluate_with_explicit_outputs", False):
             return super().compute_loss_and_updates(
                 trainable_variables,
                 non_trainable_variables,
@@ -333,7 +333,7 @@ class SegBase(keras.Model):
                 x,
                 y,
                 sample_weight,
-                training=True,
+                training=training,
                 optimizer_variables=optimizer_variables,
             )
 
