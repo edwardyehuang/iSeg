@@ -41,3 +41,4 @@ class OrbaxTrainingCheckpoint(keras.callbacks.OrbaxCheckpoint):
             raise RuntimeError(
                 f"Checkpoint save was skipped at step {step} in {self.directory}"
             )
+        print(f"Checkpoint is saved to {self.directory.rstrip('/')}/{step}")
