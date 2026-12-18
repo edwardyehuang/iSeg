@@ -1,4 +1,5 @@
 import jax
+import keras
 import orbax.checkpoint.experimental.v1 as ocp
 
 
@@ -13,35 +14,55 @@ def _flatten(tree, prefix=""):
     return values
 
 
-def _abstract(tree, references, prefix=""):
+def _replicated_sharding():
+    distribution = keras.distribution.distribution()
+    if distribution is None:
+        return None
+    return jax.sharding.NamedSharding(
+        distribution.device_mesh.backend_mesh, jax.sharding.PartitionSpec()
+    )
+
+
+def _abstract(tree, references):
     result = {}
     for key, value in tree.items():
-        path = f"{prefix}{key}"
+        reference = references.get(key) if isinstance(references, dict) else None
         if isinstance(value, dict):
-            result[key] = _abstract(value, references, f"{path}/")
+            result[key] = _abstract(value, reference)
         elif hasattr(value, "shape") and hasattr(value, "dtype"):
-            reference = references.get(path)
+            sharding = getattr(reference, "sharding", None)
+            if sharding is None:
+                sharding = _replicated_sharding()
             result[key] = jax.ShapeDtypeStruct(
                 value.shape,
                 value.dtype,
-                sharding=getattr(reference, "sharding", None),
+                sharding=sharding,
             )
         else:
             result[key] = None
     return result
 
 
-def load_orbax_state(model, step_dir):
+def load_orbax_state(model, step_dir, restore_training_state=True):
     variables = list(model.weights)
     if getattr(model, "optimizer", None) is not None:
         variables.extend(model.optimizer.variables)
     variables.extend(model.metrics_variables)
-    references = {variable.path: variable.value for variable in variables}
+    reference_state = model.get_state_tree()
     metadata = ocp.metadata(step_dir, checkpointable_name="pytree").metadata
+    if not restore_training_state:
+        metadata = {
+            key: value
+            for key, value in metadata.items()
+            if key in ("trainable_variables", "non_trainable_variables")
+        }
     abstract = {
-        key: _abstract(value, references) for key, value in metadata.items()
+        key: _abstract(value, reference_state.get(key))
+        for key, value in metadata.items()
     }
-    with ocp.Context():
+    context = ocp.Context()
+    context.pytree.loading.partial_load = not restore_training_state
+    with context:
         state = ocp.load_checkpointables(step_dir, {"pytree": abstract})["pytree"]
     values = {}
     for group in state.values():

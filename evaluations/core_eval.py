@@ -265,7 +265,7 @@ def evaluate(
             metrics_config=metrics_config,
         )
         if model_helper is not None:
-            model_helper.restore_pending_checkpoint()
+            model_helper.restore_pending_checkpoint(restore_training_state=False)
 
     if not panoptic_eval:
         _add_pre_compute_fns(model.metrics, pre_compute_fns)

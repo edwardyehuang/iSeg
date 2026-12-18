@@ -103,7 +103,7 @@ class ModelHelper:
         metadata = ocp.metadata(step_dir, checkpointable_name="pytree").metadata
         return "optimizer_variables" in metadata
 
-    def restore_checkpoint(self):
+    def restore_checkpoint(self, restore_training_state=True):
         latest_checkpoint = self._find_latest_checkpoint()
         if latest_checkpoint is None:
             return None
@@ -127,7 +127,9 @@ class ModelHelper:
 
         step_dir = self._latest_orbax_step_dir(latest_checkpoint)
         print(f"Loading checkpoint {latest_checkpoint}")
-        load_orbax_state(self.model, step_dir)
+        load_orbax_state(
+            self.model, step_dir, restore_training_state=restore_training_state
+        )
         self._checkpoint_step = int(step_dir.rsplit("/", 1)[-1])
         self._weights_only = not has_optimizer_state
         self._pending_checkpoint = None
@@ -135,10 +137,14 @@ class ModelHelper:
             self.model.optimizer.iterations.assign(self._checkpoint_step)
         return latest_checkpoint
 
-    def restore_pending_checkpoint(self, resume_checkpoint_step=True):
+    def restore_pending_checkpoint(
+        self, resume_checkpoint_step=True, restore_training_state=True
+    ):
         self._resume_checkpoint_step = resume_checkpoint_step
         if self._pending_checkpoint is not None:
-            return self.restore_checkpoint()
+            return self.restore_checkpoint(
+                restore_training_state=restore_training_state
+            )
         if (
             resume_checkpoint_step
             and self._weights_only
