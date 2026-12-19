@@ -103,7 +103,13 @@ class ModelHelper:
         metadata = ocp.metadata(step_dir, checkpointable_name="pytree").metadata
         return "optimizer_variables" in metadata
 
-    def restore_checkpoint(self, restore_training_state=True):
+    def _restore_weights_only_iterations(self, epoch_steps):
+        iterations_per_epoch = 1 if epoch_steps is None else epoch_steps
+        self.model.optimizer.iterations.assign(
+            self._checkpoint_step * iterations_per_epoch
+        )
+
+    def restore_checkpoint(self, restore_training_state=True, epoch_steps=None):
         latest_checkpoint = self._find_latest_checkpoint()
         if latest_checkpoint is None:
             return None
@@ -133,24 +139,28 @@ class ModelHelper:
         self._checkpoint_step = int(step_dir.rsplit("/", 1)[-1])
         self._weights_only = not has_optimizer_state
         self._pending_checkpoint = None
-        if self.model.optimizer is not None and self._resume_checkpoint_step:
-            self.model.optimizer.iterations.assign(self._checkpoint_step)
+        if self._weights_only and self._resume_checkpoint_step:
+            self._restore_weights_only_iterations(epoch_steps)
         return latest_checkpoint
 
     def restore_pending_checkpoint(
-        self, resume_checkpoint_step=True, restore_training_state=True
+        self,
+        resume_checkpoint_step=True,
+        restore_training_state=True,
+        epoch_steps=None,
     ):
         self._resume_checkpoint_step = resume_checkpoint_step
         if self._pending_checkpoint is not None:
             return self.restore_checkpoint(
-                restore_training_state=restore_training_state
+                restore_training_state=restore_training_state,
+                epoch_steps=epoch_steps,
             )
         if (
             resume_checkpoint_step
             and self._weights_only
             and self._checkpoint_step is not None
         ):
-            self.model.optimizer.iterations.assign(self._checkpoint_step)
+            self._restore_weights_only_iterations(epoch_steps)
         return None
 
     def create_checkpoint_callback(self, save_freq="epoch"):

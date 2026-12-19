@@ -115,8 +115,12 @@ class CoreTrain:
                 reset_optimizer=reset_optimizer,
             )
             self.model_helper.restore_pending_checkpoint(
-                resume_checkpoint_step=not reset_optimizer
+                resume_checkpoint_step=not reset_optimizer,
+                restore_training_state=not reset_optimizer,
+                epoch_steps=epoch_steps,
             )
+            if initial_epoch != -1 and model.optimizer is not None:
+                model.optimizer.iterations.assign(epoch_steps * initial_epoch)
 
         if initial_epoch == -1:
             initial_epoch = int(model.optimizer.iterations.value) // epoch_steps
