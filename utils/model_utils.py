@@ -19,6 +19,25 @@ from iseg.utils.keras_ops import capture_func
 from iseg.utils.train_utils import exclude_no_weight_decay_layers_in_optimizer
 
 
+def get_optimizer_iterations(optimizer):
+    iterations = optimizer.iterations
+    return int(iterations.value if hasattr(iterations, "value") else iterations)
+
+
+def get_optimizer_micro_steps(optimizer):
+    iterations = getattr(optimizer, "_iterations", None)
+    if iterations is not None:
+        return int(iterations.value)
+    return get_optimizer_iterations(optimizer)
+
+
+def set_optimizer_iterations(optimizer, value):
+    if getattr(optimizer, "gradient_accumulation_steps", None):
+        optimizer._iterations.assign(value)
+    else:
+        optimizer.iterations.assign(value)
+
+
 def reset_optimizer_state(optimizer, trainable_variables):
     base_optimizer = getattr(optimizer, "inner_optimizer", optimizer)
     base_optimizer.build(trainable_variables)
@@ -147,7 +166,7 @@ def create_compiled_model(
     if reset_optimizer and optimizer is not None:
         reset_optimizer_state(model.optimizer, model.trainable_variables)
     if initial_epoch != -1 and optimizer is not None:
-        model.optimizer.iterations.assign(epoch_steps * initial_epoch)
+        set_optimizer_iterations(model.optimizer, epoch_steps * initial_epoch)
     return model
 
 

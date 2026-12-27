@@ -10,6 +10,7 @@ import tensorflow as tf
 from iseg.callbacks.orbax_checkpoint import OrbaxTrainingCheckpoint
 from iseg.saver.orbax_saver import load_orbax_state
 from iseg.utils.keras_ops import set_bn_epsilon, set_bn_momentum, set_weight_decay
+from iseg.utils.model_utils import get_optimizer_iterations, set_optimizer_iterations
 
 
 def _isdir(path):
@@ -105,8 +106,9 @@ class ModelHelper:
 
     def _restore_weights_only_iterations(self, epoch_steps):
         iterations_per_epoch = 1 if epoch_steps is None else epoch_steps
-        self.model.optimizer.iterations.assign(
-            self._checkpoint_step * iterations_per_epoch
+        set_optimizer_iterations(
+            self.model.optimizer,
+            self._checkpoint_step * iterations_per_epoch,
         )
 
     def restore_checkpoint(self, restore_training_state=True, epoch_steps=None):
@@ -182,7 +184,7 @@ class ModelHelper:
         callback.set_model(self.model)
         step = 0
         if self.model.optimizer is not None:
-            step = int(self.model.optimizer.iterations.value)
+            step = get_optimizer_iterations(self.model.optimizer)
         callback._save_checkpoint(step=step, logs={})
         callback.wait_until_finished()
         callback.on_train_end()

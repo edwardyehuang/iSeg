@@ -5,7 +5,6 @@
 
 import math
 
-import jax
 import keras
 import tensorflow as tf
 
@@ -13,7 +12,11 @@ from iseg.callbacks.ckpt_saver import CheckpointSaver
 from iseg.callbacks.time_callback import TimeCallback
 from iseg.callbacks.model_callback import ModelCallback
 from iseg.distribution.model_parallel import validate_batch_size_for_distribution
-from iseg.utils.model_utils import create_compiled_model
+from iseg.utils.model_utils import (
+    create_compiled_model,
+    get_optimizer_micro_steps,
+    set_optimizer_iterations,
+)
 
 
 class CoreTrain:
@@ -121,10 +124,10 @@ class CoreTrain:
                 epoch_steps=epoch_steps,
             )
             if initial_epoch != -1 and model.optimizer is not None:
-                model.optimizer.iterations.assign(epoch_steps * initial_epoch)
+                set_optimizer_iterations(model.optimizer, epoch_steps * initial_epoch)
 
         if initial_epoch == -1:
-            initial_epoch = int(model.optimizer.iterations.value) // epoch_steps
+            initial_epoch = get_optimizer_micro_steps(model.optimizer) // epoch_steps
 
         train_ds = self.prepare_train_dataset(model, batch_size, shuffle_rate)
         if self.val_dataset is not None:
@@ -132,20 +135,18 @@ class CoreTrain:
                 distribute_strategy, eval_batch_size
             )
         eval_ds = self.prepare_val_dataset(model, eval_batch_size)
-        model_callbacks = []
-        if jax.process_index() == 0:
-            model_callbacks.append(
-                keras.callbacks.TensorBoard(
-                    log_dir=tensorboard_dir,
-                    histogram_freq=0,
-                    write_images=False,
-                    profile_batch=(
-                        0
-                        if not use_profiler
-                        else (int(epoch_steps * 0.1), int(epoch_steps * 0.1) + 2)
-                    ),
-                )
-            )
+        tensorboard_callback = keras.callbacks.TensorBoard(
+            log_dir=tensorboard_dir,
+            histogram_freq=0,
+            write_images=False,
+            profile_batch=(
+                0
+                if not use_profiler
+                else (int(epoch_steps * 0.1), int(epoch_steps * 0.1) + 2)
+            ),
+        )
+
+        model_callbacks = [tensorboard_callback]
         checkpoint_saver = self.model_helper.create_checkpoint_callback(
             save_freq="epoch"
         )
