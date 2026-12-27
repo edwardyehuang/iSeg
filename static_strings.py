@@ -103,6 +103,7 @@ MOAT4 = "moat4"
 
 VIT_B = "vit_base"
 VIT_L = "vit_large"
+VIT7 = "vit7"
 
 INTERN_IMAGE_TINY = "intern_image_tiny"
 INTERN_IMAGE_SMALL = "intern_image_small"

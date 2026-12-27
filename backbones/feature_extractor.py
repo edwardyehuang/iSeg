@@ -50,6 +50,7 @@ _BACKBONE_BUILDERS = {
     ss.CONVNEXT_V2_HUGE: ("iseg.backbones.convnext_v2", "convnext_v2_huge"),
     ss.VIT_B: ("iseg.backbones.vit", "ViT16B"),
     ss.VIT_L: ("iseg.backbones.vit", "ViT16L"),
+    ss.VIT7: ("iseg.backbones.vit7.vit7", "vit7"),
     ss.VIT_B_SAM: ("iseg.backbones.vit", "ViT16B_SAM"),
     ss.INTERN_IMAGE_TINY: ("iseg.backbones.intern_image.intern_image", "intern_image_tiny"),
     ss.INTERN_IMAGE_SMALL: ("iseg.backbones.intern_image.intern_image", "intern_image_small"),
