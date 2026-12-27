@@ -5,6 +5,7 @@
 
 import math
 
+import jax
 import keras
 import tensorflow as tf
 
@@ -131,18 +132,20 @@ class CoreTrain:
                 distribute_strategy, eval_batch_size
             )
         eval_ds = self.prepare_val_dataset(model, eval_batch_size)
-        tensorboard_callback = keras.callbacks.TensorBoard(
-            log_dir=tensorboard_dir,
-            histogram_freq=0,
-            write_images=False,
-            profile_batch=(
-                0
-                if not use_profiler
-                else (int(epoch_steps * 0.1), int(epoch_steps * 0.1) + 2)
-            ),
-        )
-
-        model_callbacks = [tensorboard_callback]
+        model_callbacks = []
+        if jax.process_index() == 0:
+            model_callbacks.append(
+                keras.callbacks.TensorBoard(
+                    log_dir=tensorboard_dir,
+                    histogram_freq=0,
+                    write_images=False,
+                    profile_batch=(
+                        0
+                        if not use_profiler
+                        else (int(epoch_steps * 0.1), int(epoch_steps * 0.1) + 2)
+                    ),
+                )
+            )
         checkpoint_saver = self.model_helper.create_checkpoint_callback(
             save_freq="epoch"
         )
