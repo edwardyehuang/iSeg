@@ -7,10 +7,7 @@ import keras
 import orbax.checkpoint.experimental.v1 as ocp
 import tensorflow as tf
 
-from iseg.callbacks.orbax_checkpoint import (
-    OrbaxTrainingCheckpoint,
-    model_state_is_fully_replicated,
-)
+from iseg.callbacks.orbax_checkpoint import OrbaxTrainingCheckpoint
 from iseg.saver.orbax_saver import load_orbax_state
 from iseg.utils.keras_ops import set_bn_epsilon, set_bn_momentum, set_weight_decay
 
@@ -174,7 +171,6 @@ class ModelHelper:
             save_freq=save_freq,
             max_to_keep=self.max_to_keep,
             initial_step=self._checkpoint_step or 0,
-            primary_process_only=model_state_is_fully_replicated(self.model),
         )
 
     def save_checkpoint(self):
